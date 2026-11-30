@@ -64,22 +64,26 @@ ValidationSession = _load_validation_session()
 
 try:
     from project_policy import (  # type: ignore[import-not-found]
+        RELEASE_ENV,
         RISK_LEVELS,
         project_config,
         project_profile,
         review_policy,
         review_policy_for_config,
         run_project_validation,
+        tier_environment,
         validation_commands,
     )
 except ImportError:
     from astack.project_policy import (
+        RELEASE_ENV,
         RISK_LEVELS,
         project_config,
         project_profile,
         review_policy,
         review_policy_for_config,
         run_project_validation,
+        tier_environment,
         validation_commands,
     )
 
@@ -91,9 +95,12 @@ except ImportError:
     from astack.diagnostics import load_summary as load_diagnostic_summary
 
 try:
-    from output_contract import output_contract_summary  # type: ignore[import-not-found]
+    from output_contract import (  # type: ignore[import-not-found]
+        output_contract_state,
+        output_contract_summary,
+    )
 except ImportError:
-    from astack.output_contract import output_contract_summary
+    from astack.output_contract import output_contract_state, output_contract_summary
 
 try:
     from git_state import (  # type: ignore[import-not-found]
@@ -2060,7 +2067,7 @@ def _check_project_state(
         )
     _check_output_layout(root, config, findings)
     # One finding per registry blocker, including unknown evidence and stale confirmation.
-    _check_output_contract(root, findings, output_scope)
+    _check_output_contract(root, findings, output_scope, stage=stage)
     if stage != "material":
         return
     if not _has_markdown_report(root):
@@ -7746,7 +7753,7 @@ def run_validation(root: Path, tier: str) -> dict[str, Any]:
             raise RuntimeError("RELEASE validation requires a clean Git worktree")
     for command in configured:
         try:
-            result = _run(command, cwd=root)
+            result = _run(command, cwd=root, env=tier_environment(tier))
         except OSError as exc:
             raise RuntimeError(
                 f"{tier.upper()} validation command is unavailable: {' '.join(command)}"
@@ -8160,22 +8167,31 @@ def _audit_output_contract_summary(root: Path, scope: str | None = None) -> dict
     return dict(output_contract_summary(root, scope))
 
 
-def _check_output_contract(root: Path, findings: list[Finding], scope: str | None = None) -> None:
+def _check_output_contract(
+    root: Path, findings: list[Finding], scope: str | None = None, *, stage: object
+) -> None:
     """Report every blocker in the declared scientific output registry as a finding.
 
     An undeclared project has no blockers unless an analysis was named, which then fails.
+    Planned items stay visible without blocking exploratory work. They still block RELEASE,
+    whose strict audit may be its only check for unfinished outputs.
     """
-    summary = _audit_output_contract_summary(root, scope)
-    for blocker in summary["blockers"]:
-        findings.append(
-            _finding(
-                "P1",
-                "scientific-output",
-                "scientific-output-registry",
-                str(blocker),
-                summary.get("path") or ".astack/project.toml",
+    contract = output_contract_state(root, scope)
+    planned_priority = "P2" if stage == "exploratory" and RELEASE_ENV not in os.environ else "P1"
+    for priority, blockers in (
+        ("P1", contract["blockers"]),
+        (planned_priority, contract["planned_blockers"]),
+    ):
+        for blocker in blockers:
+            findings.append(
+                _finding(
+                    priority,
+                    "scientific-output",
+                    "scientific-output-registry",
+                    str(blocker),
+                    contract.get("path") or ".astack/project.toml",
+                )
             )
-        )
 
 
 # --- publication responsibility ---

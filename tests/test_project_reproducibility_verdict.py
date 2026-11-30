@@ -8,7 +8,9 @@ import pytest
 from project_tool_test_support import (
     Path,  # noqa: F401
     _append_validation,
+    _declare_scientific_outputs,
     _git_baseline,  # noqa: F401
+    _plan_every_item,
     _project,  # noqa: F401
     no_ci_push_base,  # noqa: F401
     project_tool,  # noqa: F401
@@ -112,6 +114,40 @@ def test_undeclared_verify_blocks_material_ship_ready(tmp_path: Path, passing_to
     assert [item["priority"] for item in _findings(result, "verify-undeclared")] == ["P1"]
     assert result["verdicts"]["release_readiness"] == "fail"
     assert not project_tool._strict_ready(result)
+
+
+@pytest.mark.parametrize(
+    ("options", "planned"),
+    [
+        # Only a named analysis lists its machine evidence.
+        ({"output_scope": "main"}, ["clean-depths", "depth-figure", "depth-qa", "run"]),
+        ({}, ["clean-depths", "depth-figure", "depth-qa"]),
+        ({"ci": True}, ["clean-depths", "depth-figure", "depth-qa"]),
+    ],
+    ids=["scoped", "whole-project", "ci-check"],
+)
+def test_planned_outputs_are_disclosed_but_do_not_block_exploratory_ship_ready(
+    tmp_path: Path, passing_tools: None, options: dict[str, Any], planned: list[str]
+) -> None:
+    target = _project(tmp_path)
+    _, progress = _declare_scientific_outputs(target)
+    _plan_every_item(progress)
+    _git_baseline(target)
+
+    result = project_tool.audit(target, run_tools=True, strict=True, **options)
+
+    unfinished = [f"Required item {key} is incomplete or lacks valid evidence." for key in planned]
+    findings = _findings(result, "scientific-output-registry")
+    assert sorted((item["priority"], item["message"]) for item in findings) == [
+        ("P2", message) for message in unfinished
+    ]
+    assert project_tool._strict_ready(result)
+    assert result.get("ci_validation", {"status": "pass"})["status"] == "pass"
+    # Planned work is never complete, and the project is never called ready for release.
+    assert result["verdicts"]["release_readiness"] == "not-assessed"
+    assert result["output_contract"]["status"] == "incomplete"
+    assert result["output_contract"]["confirmation"] == "confirmed"
+    assert sorted(result["output_contract"]["blockers"]) == unfinished
 
 
 def test_ship_ready_runs_declared_verify_as_its_own_stage(

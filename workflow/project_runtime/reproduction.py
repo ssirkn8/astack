@@ -48,6 +48,7 @@ from .common import (
     subprocess,
     sys,
     tempfile,
+    tier_environment,
     yaml,
 )
 from .dependency_check import _ignored_by_project, check_ignore_patterns, run_checked_dvc_stages
@@ -1740,7 +1741,7 @@ def run_validation(root: Path, tier: str) -> dict[str, Any]:
             raise RuntimeError("RELEASE validation requires a clean Git worktree")
     for command in configured:
         try:
-            result = _run(command, cwd=root)
+            result = _run(command, cwd=root, env=tier_environment(tier))
         except OSError as exc:
             raise RuntimeError(
                 f"{tier.upper()} validation command is unavailable: {' '.join(command)}"

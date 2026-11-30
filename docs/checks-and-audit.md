@@ -89,6 +89,16 @@ Findings are prioritized from **P0** (data safety, such as a modified raw file) 
 - **General projects.** Audits in a plain General project check managed files, secrets and large files, private history, a clean worktree, and (with `--run-tools`) your `[validation] check` commands. They never ask for `uv.lock`, `pyproject.toml`, or a `justfile`. Science checks activate only when you opt in through a scientific capability, `[review]`, `[scientific_outputs]`, `[analysis]`, or `data/sources.yml`.
 - **Raw immutability in CI.** The audit compares `data/raw/` against the PR base merge-base (generated CI uses `fetch-depth: 0` so full history is available). On pushes, CI passes `ASTACK_AUDIT_BASE_SHA` from `github.event.before`. Initial pushes (all-zero SHA) or malformed/missing SHAs fail closed as unavailable evidence rather than silently passing.
 
+### Planned outputs
+
+Once a project declares `[scientific_outputs]`, each unfinished required item is a P1 finding that blocks `just ship-ready` and `just ci-check`. There is one exception, so you can confirm a full set of outputs and build them over several PRs. When `analysis.stage` is exactly `exploratory`, an item that the evidence file marks `status: planned` with `evidence: []` is a P2 finding that does not block by itself. This covers required outputs, validation, and machine evidence. Machine evidence is checked only when you name its analysis, as in `just ship-ready <analysis>`.
+
+Planned work still never counts as done:
+
+- The output contract stays `incomplete` and lists every planned item under `blockers`, and `release_readiness` is `not-assessed` at best.
+- `material` projects block on planned items, and so does a strict audit that runs as part of `RELEASE`.
+- At every stage, these still block: `deferred` or `blocked` items, items missing from the evidence file or missing their `status` or `evidence`, a `planned` item that lists evidence, a `complete` item without valid evidence, invalid statuses, and any registry or confirmation problem.
+
 ### Interpretive scientific review
 
 Automated checks make an analysis reviewable. They do not judge scientific validity. For material analyses, reports, model or validation changes, public releases, sensitive data, or high-stakes decisions, a person must review:

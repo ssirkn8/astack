@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import fnmatch
+import os
 import subprocess
 import tomllib
 from pathlib import Path
@@ -14,6 +15,8 @@ PROFILE_REQUIRED_CAPABILITIES: dict[str, tuple[str, ...]] = {
 }
 PROFILES = tuple(PROFILE_REQUIRED_CAPABILITIES)
 VALIDATION_TIERS = ("check", "verify", "release")
+# Set only for the commands RELEASE runs, so an audit among them knows it is a release gate.
+RELEASE_ENV = "ASTACK_RELEASE_VALIDATION"
 
 
 def project_config_path(root: Path) -> Path:
@@ -312,6 +315,11 @@ def validation_commands(root: Path, tier: str) -> list[list[str]]:
     return commands
 
 
+def tier_environment(tier: str) -> dict[str, str] | None:
+    """Return the environment for a tier's commands. None inherits the current one unchanged."""
+    return {**os.environ, RELEASE_ENV: "1"} if tier == "release" else None
+
+
 def run_project_validation(root: Path, tier: str, *, timeout: int = 600) -> dict[str, Any]:
     """Execute exact argv in the project, with bounded failures and no implicit shell."""
     root = root.resolve()
@@ -343,7 +351,13 @@ def run_project_validation(root: Path, tier: str, *, timeout: int = 600) -> dict
     for command in commands:
         try:
             result = subprocess.run(
-                command, cwd=root, check=False, capture_output=True, text=True, timeout=timeout
+                command,
+                cwd=root,
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                env=tier_environment(tier),
             )
         except (OSError, subprocess.TimeoutExpired) as exc:
             raise RuntimeError(

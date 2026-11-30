@@ -61,22 +61,26 @@ ValidationSession = _load_validation_session()
 
 try:
     from project_policy import (  # type: ignore[import-not-found]
+        RELEASE_ENV,
         RISK_LEVELS,
         project_config,
         project_profile,
         review_policy,
         review_policy_for_config,
         run_project_validation,
+        tier_environment,
         validation_commands,
     )
 except ImportError:
     from astack.project_policy import (
+        RELEASE_ENV,
         RISK_LEVELS,
         project_config,
         project_profile,
         review_policy,
         review_policy_for_config,
         run_project_validation,
+        tier_environment,
         validation_commands,
     )
 
@@ -88,9 +92,12 @@ except ImportError:
     from astack.diagnostics import load_summary as load_diagnostic_summary
 
 try:
-    from output_contract import output_contract_summary  # type: ignore[import-not-found]
+    from output_contract import (  # type: ignore[import-not-found]
+        output_contract_state,
+        output_contract_summary,
+    )
 except ImportError:
-    from astack.output_contract import output_contract_summary
+    from astack.output_contract import output_contract_state, output_contract_summary
 
 try:
     from git_state import (  # type: ignore[import-not-found]

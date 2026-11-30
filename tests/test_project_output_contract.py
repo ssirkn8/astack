@@ -1,9 +1,15 @@
 from __future__ import annotations
 
+import re
+
+import pytest
 from project_tool_test_support import (
+    Any,
     Path,  # noqa: F401
+    _append_validation,
     _declare_scientific_outputs,  # noqa: F401
     _git_baseline,  # noqa: F401
+    _plan_every_item,
     _project,  # noqa: F401
     _set_progress,  # noqa: F401
     json,  # noqa: F401
@@ -200,3 +206,173 @@ def test_ship_ready_passes_the_analysis_to_the_audit(tmp_path: Path) -> None:
         ["just", "--dry-run", "ship-ready"], cwd=target, check=True, capture_output=True, text=True
     )
     assert "--analysis ''" in unnamed.stderr
+
+
+def _planned_project(tmp_path: Path) -> tuple[Path, Path, Path]:
+    target = _project(tmp_path)
+    definitions, progress = _declare_scientific_outputs(target)
+    _plan_every_item(progress)
+    return target, definitions, progress
+
+
+def _blocking(result: dict[str, Any]) -> list[tuple[str, str]]:
+    return [
+        (item["check"], item["message"])
+        for item in result["findings"]
+        if item["priority"] in {"P0", "P1"}
+    ]
+
+
+@pytest.mark.parametrize(
+    ("section", "key", "state"),
+    [
+        ("outputs", "depth-figure", {"status": "blocked", "evidence": []}),
+        ("validation", "depth-qa", {"status": "deferred", "evidence": []}),
+        ("validation", "depth-qa", {"status": "complete", "evidence": []}),
+        ("validation", "depth-qa", {"status": "complete", "evidence": ["reports/qa/none.txt"]}),
+        ("validation", "depth-qa", {"status": "in_progress", "evidence": []}),
+        # A planned item that claims evidence, or has no readable list, is not a plain plan.
+        ("validation", "depth-qa", {"status": "planned", "evidence": ["reports/qa/qa.txt"]}),
+        ("validation", "depth-qa", {"status": "planned", "evidence": "reports/qa/qa.txt"}),
+        ("validation", "depth-qa", {"status": "planned", "evidence": None}),
+        # Defaults fill in what nobody wrote down, so a partial or absent entry is not a plan.
+        ("validation", "depth-qa", {"status": "planned"}),
+        ("validation", "depth-qa", {"evidence": []}),
+        ("outputs", "depth-figure", {}),
+        ("machine_evidence", "main", {}),
+        ("machine_evidence", "main", {"run": {"status": "deferred", "evidence": []}}),
+        ("machine_evidence", "main", {"run": {"status": "complete", "evidence": []}}),
+    ],
+)
+def test_only_plainly_planned_items_stop_blocking_exploratory_work(
+    tmp_path: Path, section: str, key: str, state: dict[str, Any]
+) -> None:
+    target, _, progress = _planned_project(tmp_path)
+    _set_progress(progress, section, key, state)
+    _git_baseline(target)
+
+    result = project_tool.audit(target, strict=True, output_scope="main")
+
+    item = "run" if section == "machine_evidence" else key
+    blocking = _blocking(result)
+    assert blocking and all(
+        check == "scientific-output-registry" and re.search(rf"\b{item}\b", message)
+        for check, message in blocking
+    ), blocking
+    assert result["verdicts"]["release_readiness"] == "fail"
+
+
+def _drop_confirmation(definitions: Path, progress: Path) -> None:
+    data = yaml.safe_load(progress.read_text(encoding="utf-8"))
+    data["confirmations"] = {}
+    progress.write_text(yaml.safe_dump(data), encoding="utf-8")
+
+
+def _edit_definition(definitions: Path, progress: Path) -> None:
+    registry = yaml.safe_load(definitions.read_text(encoding="utf-8"))
+    registry["outputs"]["depth-figure"]["description"] = "A different figure."
+    definitions.write_text(yaml.safe_dump(registry), encoding="utf-8")
+
+
+def _add_uncovered_output(definitions: Path, progress: Path) -> None:
+    registry = yaml.safe_load(definitions.read_text(encoding="utf-8"))
+    registry["outputs"]["extra"] = {"type": "table", "role": "review", "description": "Extra."}
+    definitions.write_text(yaml.safe_dump(registry), encoding="utf-8")
+    _set_progress(progress, "outputs", "extra", {"status": "planned", "evidence": []})
+
+
+def _break_registry(definitions: Path, progress: Path) -> None:
+    definitions.write_text("not: [valid", encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("defect", "scope", "message"),
+    [
+        (_drop_confirmation, "main", "need human confirmation"),
+        (_drop_confirmation, None, "need human confirmation"),
+        (_edit_definition, "main", "lack a matching persisted confirmation"),
+        (_edit_definition, None, "need human confirmation"),
+        (_add_uncovered_output, None, "need human confirmation"),
+        (_break_registry, None, "unavailable or malformed"),
+        (None, "mian", "is not in the registry's analyses"),
+    ],
+)
+def test_registry_problems_still_block_planned_exploratory_work(
+    tmp_path: Path, defect: Any, scope: str | None, message: str
+) -> None:
+    target, definitions, progress = _planned_project(tmp_path)
+    if defect is not None:
+        defect(definitions, progress)
+    _git_baseline(target)
+
+    result = project_tool.audit(target, strict=True, output_scope=scope)
+
+    blocking = _blocking(result)
+    assert len(blocking) == 1, blocking
+    assert blocking[0][0] == "scientific-output-registry" and message in blocking[0][1]
+    assert result["verdicts"]["release_readiness"] == "fail"
+
+
+@pytest.mark.parametrize("scope", [None, "main"])
+def test_planned_items_block_material_work(tmp_path: Path, scope: str | None) -> None:
+    target, _, _ = _planned_project(tmp_path)
+    config = target / ".astack/project.toml"
+    config.write_text(config.read_text().replace('stage = "exploratory"', 'stage = "material"', 1))
+
+    result = project_tool.audit(target, output_scope=scope)
+
+    registry = [f for f in result["findings"] if f["check"] == "scientific-output-registry"]
+    assert len(registry) == (4 if scope else 3)
+    assert {item["priority"] for item in registry} == {"P1"}
+
+
+@pytest.mark.parametrize("stage", [None, "", "draft", "Exploratory", True, ["exploratory"]])
+def test_planned_items_block_when_the_stage_is_not_exactly_exploratory(
+    tmp_path: Path, stage: object
+) -> None:
+    target, _, _ = _planned_project(tmp_path)
+    findings: list[Any] = []
+
+    project_tool._check_output_contract(target, findings, "main", stage=stage)
+
+    assert [item.priority for item in findings] == ["P1"] * 4
+
+
+@pytest.mark.parametrize("stage_line", ["", 'stage = "draft"\n'])
+def test_a_missing_or_unknown_stage_still_blocks_planned_work(
+    tmp_path: Path, stage_line: str
+) -> None:
+    target, _, _ = _planned_project(tmp_path)
+    config = target / ".astack/project.toml"
+    config.write_text(config.read_text().replace('stage = "exploratory"\n', stage_line, 1))
+    _git_baseline(target)
+
+    result = project_tool.audit(target, strict=True)
+
+    assert [check for check, _ in _blocking(result)] == ["analysis-stage"]
+    assert result["verdicts"]["release_readiness"] == "fail"
+
+
+@pytest.mark.parametrize("profile", ["data-science", "general"])
+def test_release_still_refuses_planned_outputs_that_ship_ready_allows(
+    tmp_path: Path, profile: str
+) -> None:
+    """A RELEASE without `reproduce` has only its strict audit to catch unfinished outputs."""
+    target, _, _ = _planned_project(tmp_path)
+    passing = [sys.executable, "-c", "pass"]
+    audit = [sys.executable, ".astack/workflow.py", "audit", "--run-tools", "--strict"]
+    _append_validation(target, "check", [passing])
+    _append_validation(target, "release", [audit])
+    config = target / ".astack/project.toml"
+    config.write_text(config.read_text().replace('"data-science"', f'"{profile}"', 1))
+    justfile = target / "justfile"
+    text = justfile.read_text(encoding="utf-8")
+    for recipe in ("check", "integration"):
+        text = re.sub(rf"(?m)^{recipe}:\n(\t.*\n)+", f"{recipe}:\n\ttrue\n", text, count=1)
+    justfile.write_text(text, encoding="utf-8")
+    _git_baseline(target)
+
+    allowed = subprocess.run(audit, cwd=target, capture_output=True, text=True)
+    assert allowed.returncode == 0, allowed.stdout + allowed.stderr
+    with pytest.raises(RuntimeError, match="RELEASE validation failed"):
+        project_tool.run_validation(target, "release")
