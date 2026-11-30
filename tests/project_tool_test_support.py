@@ -150,6 +150,20 @@ def _set_progress(progress_path: Path, section: str, key: str, value: object) ->
     progress_path.write_text(yaml.safe_dump(progress), encoding="utf-8")
 
 
+def _plan_every_item(progress_path: Path) -> None:
+    """Mark every required item planned, with no evidence claimed or on disk."""
+    # Files left under reports/qa/ raise their own P1 and would hide the registry result.
+    shutil.rmtree(progress_path.parents[1] / "reports/qa")
+    progress = yaml.safe_load(progress_path.read_text(encoding="utf-8"))
+    for items in (
+        progress["outputs"],
+        progress["validation"],
+        progress["machine_evidence"]["main"],
+    ):
+        items.update({key: {"status": "planned", "evidence": []} for key in items})
+    progress_path.write_text(yaml.safe_dump(progress), encoding="utf-8")
+
+
 def _git_baseline(target: Path) -> None:
     subprocess.run(["git", "init", "-b", "main"], cwd=target, check=True, capture_output=True)
     subprocess.run(["git", "add", "."], cwd=target, check=True, capture_output=True)

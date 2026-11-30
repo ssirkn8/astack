@@ -53,7 +53,9 @@ supported and report `not_declared`.
    while writing the spec, and commit its registry entries with that confirmation in the first
    ticket's PR; later tickets reuse it until its outputs or required validation change. Before
    opening each such PR, run `just ship-ready <analyses-key>`: it fails when the key is not in
-   the registry or its confirmation is stale. Engineering-only work names no analysis.
+   the registry or its confirmation is stale. In an `exploratory` project, items that later
+   tickets will produce stay `planned` with `evidence: []` and do not block it. Never mark
+   deferred, blocked, or failed work `planned` to pass. Engineering-only work names no analysis.
 8. Prioritize required correctness, declared deliverables, required validation, and reproducibility
    before optional analyses or presentation extras. Deadline pressure never permits required
    validation to be skipped or deferred.
@@ -69,7 +71,10 @@ supported and report `not_declared`.
 - Deterministic checks validate declared structure, statuses, safe paths, and evidence presence.
   They never decide which figures, methods, or scientific conclusions are appropriate.
 - Existing projects without a declared contract continue to work. Once declared, malformed or
-  incomplete required content is a blocking audit finding.
+  incomplete required content is a blocking (P1) audit finding, with one exception. When
+  `analysis.stage` is exactly `exploratory`, a required item marked `planned` with `evidence: []`
+  is a visible P2 finding. It is still unfinished: the summary says `incomplete` and lists it as a
+  blocker, and the strict audit in RELEASE still fails on it.
 
 ## Output
 

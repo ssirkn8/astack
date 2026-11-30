@@ -846,7 +846,7 @@ def _check_project_state(
         )
     _check_output_layout(root, config, findings)
     # One finding per registry blocker, including unknown evidence and stale confirmation.
-    _check_output_contract(root, findings, output_scope)
+    _check_output_contract(root, findings, output_scope, stage=stage)
     if stage != "material":
         return
     if not _has_markdown_report(root):

@@ -40,6 +40,8 @@ release = [
 
 Run it with `just release` (or `astack run validate release`). On a machine without the `astack` CLI installed, replace `["astack", "run", ...]` with `["uv", "run", "--locked", "python", ".astack/workflow.py", ...]`. Keep durable machine evidence in `evidence/<component>/` and human-facing figures and tables under `reports/`.
 
+In `exploratory` projects, a strict audit in `RELEASE` blocks on `planned` required outputs that `just ship-ready` allows (see [scientific-outputs.md](scientific-outputs.md)).
+
 ## Local vs. CI Runs
 
 - **Local (`just ship-ready`):** runs `CHECK`, `just integration`, configured capability checks, and the strict audit in one session (writing timing records under gitignored `.cache/validation/`). `software_checks` covers `just check` and `just integration` only. `computational_reproducibility` stays `not-assessed` while `analysis.stage` is `exploratory` and must pass once `analysis.stage` is `material`.

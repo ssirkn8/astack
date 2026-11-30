@@ -62,7 +62,7 @@ evidence_path = "evidence/scientific-outputs.yml"
 Keep definitions separate from progress and human confirmations:
 
 - `docs/scientific-outputs.yml` defines the research question, stable output IDs (`type`: `figure`, `map`, `table`, `dataset`, `metric`, `report`, or `other`, `role`: `headline`, `supplementary`, `review`, or `diagnostic`), required validation IDs, and an `analyses` map linking each analysis key to the outputs and machine evidence it produces.
-- `evidence/scientific-outputs.yml` tracks mutable status (`planned`, `in_progress`, `completed`, `blocked`), evidence paths, and human `confirmations`.
+- `evidence/scientific-outputs.yml` tracks mutable status (`planned`, `complete`, `blocked`, `deferred`), evidence paths, and human `confirmations`.
 
 Workflow with `ds-output-contract`:
 
@@ -73,7 +73,7 @@ Workflow with `ds-output-contract`:
    Omit `--analysis` to assemble the project-wide summary across all analyses.
 2. Review and amend the proposed headline outputs and required validation with a person.
 3. Persist the returned `definition_digest` and explicit decision under `confirmations.<analysis>` in `evidence/scientific-outputs.yml`. Updating progress or evidence paths keeps confirmation valid. Changing output definitions or required validation changes the digest and forces reconfirmation.
-4. Put one `Analysis: <key>` line on every issue and PR that creates or modifies declared outputs, and run `just ship-ready <key>` before opening the PR. It fails if `<key>` is undeclared or its confirmation is stale. Engineering-only PRs omit the `Analysis:` line.
+4. Put one `Analysis: <key>` line on every issue and PR that creates or modifies declared outputs, and run `just ship-ready <key>` before opening the PR. It fails if `<key>` is undeclared or its confirmation is stale. In an `exploratory` project, work you have not started can stay `planned` (see [Planned outputs](checks-and-audit.md#planned-outputs)). Engineering-only PRs omit the `Analysis:` line.
 5. Record new ideas as follow-up issues rather than silently expanding scope. Deadline pressure never permits skipping required validation.
 
 ## Traceable reports (`ds-report-generation` and `just report-check`)

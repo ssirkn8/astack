@@ -213,6 +213,17 @@ def _registry_contract(
 
 def output_contract_summary(root: Path, analysis: str | None = None) -> dict[str, Any]:
     """Summarize declared output-contract progress without writing or approving anything."""
+    result = output_contract_state(root, analysis)
+    result["blockers"].extend(result.pop("planned_blockers"))
+    return result
+
+
+def output_contract_state(root: Path, analysis: str | None = None) -> dict[str, Any]:
+    """Build the summary, but keep the blockers for planned items in `planned_blockers`.
+
+    Only the audit may treat those differently. Everyone else reads the summary, where planned
+    items are ordinary blockers.
+    """
     root = Path(root).resolve()
     result: dict[str, Any] = {
         "path": None,
@@ -226,6 +237,7 @@ def output_contract_summary(root: Path, analysis: str | None = None) -> dict[str
         "required_validation": [],
         "optional_deferrals": [],
         "blockers": [],
+        "planned_blockers": [],
         "scientific_review_disclaimer": (
             "Automated evidence checks do not determine scientific validity or approval."
         ),
@@ -435,7 +447,9 @@ def output_contract_summary(root: Path, analysis: str | None = None) -> dict[str
                 ).append(entry)
                 if status != "complete" or entry["evidence_status"] != "valid":
                     all_required_complete = False
-                    result["blockers"].append(
+                    # A planned item that names evidence makes a claim, so it stays a blocker.
+                    planned = status == "planned" and evidence == []
+                    result["planned_blockers" if planned else "blockers"].append(
                         f"Required item {item['id']} is incomplete or lacks valid evidence."
                     )
             elif status == "deferred":
