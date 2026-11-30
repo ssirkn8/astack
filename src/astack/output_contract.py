@@ -22,7 +22,7 @@ except ImportError:
 _REQUIRED = ("data_products", "human_outputs", "validation", "machine_evidence")
 _CONTROL_DIRS = {".astack", ".git", ".venv", ".opencode", ".pi"}
 _SENSITIVE = {".env", ".envrc", "credentials.json", "secrets.yml", "secrets.yaml"}
-_PROGRESS_FIELDS = {"status", "evidence", "explicit_plan"}
+_PROGRESS_FIELDS = {"status", "evidence"}
 
 
 def output_contract_digest(contract: dict[str, Any]) -> str:
@@ -52,15 +52,6 @@ def output_contract_digest(contract: dict[str, Any]) -> str:
         definition, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str
     )
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
-
-
-def _progress_fields(state: dict[str, Any]) -> dict[str, Any]:
-    return {
-        "status": state.get("status", "planned"),
-        "evidence": state.get("evidence", []),
-        # The defaults above also cover progress nobody wrote down, which is not a plan.
-        "explicit_plan": state.get("status") == "planned" and state.get("evidence") == [],
-    }
 
 
 def _registry_contract(
@@ -131,6 +122,16 @@ def _registry_contract(
     sections: dict[str, list[dict[str, Any]]] = {
         section: [] for section in (*_REQUIRED, "optional_diagnostics")
     }
+    # Kept apart from the items, because the confirmation digest covers their other fields.
+    explicit_plans: set[tuple[str, str]] = set()
+
+    def add_item(section: str, item: dict[str, Any], state: dict[str, Any]) -> None:
+        status, evidence = state.get("status", "planned"), state.get("evidence", [])
+        sections[section].append({**item, "status": status, "evidence": evidence})
+        # Those defaults also cover progress nobody wrote down, which is not a plan.
+        if state.get("status") == "planned" and state.get("evidence") == []:
+            explicit_plans.add((section, item["id"]))
+
     progress_outputs = progress.get("outputs", {})
     progress_validation = progress.get("validation", {})
     if not isinstance(progress_outputs, dict) or not isinstance(progress_validation, dict):
@@ -162,13 +163,8 @@ def _registry_contract(
         state = progress_outputs.get(identifier, {})
         if not isinstance(state, dict):
             raise ValueError("Scientific output progress must be a mapping")
-        entry = {
-            **definition,
-            "id": identifier,
-            **_progress_fields(state),
-        }
         section = "data_products" if definition["type"] == "dataset" else "human_outputs"
-        sections[section].append(entry)
+        add_item(section, {**definition, "id": identifier}, state)
     for identifier in sorted(set(validation_ids)):
         definition = validations.get(identifier)
         state = progress_validation.get(identifier, {})
@@ -176,13 +172,7 @@ def _registry_contract(
             raise ValueError(f"Unknown or malformed validation ID: {identifier}")
         if any(key in definition for key in ("status", "evidence", "confirmation")):
             raise ValueError("Validation definitions must not contain execution progress")
-        sections["validation"].append(
-            {
-                **definition,
-                "id": identifier,
-                **_progress_fields(state),
-            }
-        )
+        add_item("validation", {**definition, "id": identifier}, state)
     confirmations = progress.get("confirmations", {})
     machine_definitions = binding.get("machine_evidence", [])
     machine_progress = progress.get("machine_evidence", {}).get(analysis or "project", {})
@@ -194,12 +184,7 @@ def _registry_contract(
         state = machine_progress.get(definition["id"], {})
         if not isinstance(state, dict) or any(key in definition for key in ("status", "evidence")):
             raise ValueError("Machine evidence definitions and progress must be separate")
-        sections["machine_evidence"].append(
-            {
-                **definition,
-                **_progress_fields(state),
-            }
-        )
+        add_item("machine_evidence", definition, state)
     if not isinstance(confirmations, dict):
         raise ValueError("Scientific confirmations must be a mapping")
     confirmation = confirmations.get(analysis or "project")
@@ -211,6 +196,7 @@ def _registry_contract(
         "headline_outputs_confirmed": isinstance(confirmation, dict),
         "confirmation": confirmation,
         "outputs": sections,
+        "explicit_plans": explicit_plans,
         "context": binding.get("context", registry.get("context")),
         "contributing_analyses": sorted(bindings),
     }
@@ -453,7 +439,8 @@ def output_contract_state(root: Path, analysis: str | None = None) -> dict[str, 
                 ).append(entry)
                 if status != "complete" or entry["evidence_status"] != "valid":
                     all_required_complete = False
-                    result["planned_blockers" if item["explicit_plan"] else "blockers"].append(
+                    planned = (section, item["id"]) in contract["explicit_plans"]
+                    result["planned_blockers" if planned else "blockers"].append(
                         f"Required item {item['id']} is incomplete or lacks valid evidence."
                     )
             elif status == "deferred":
