@@ -22,7 +22,7 @@ except ImportError:
 _REQUIRED = ("data_products", "human_outputs", "validation", "machine_evidence")
 _CONTROL_DIRS = {".astack", ".git", ".venv", ".opencode", ".pi"}
 _SENSITIVE = {".env", ".envrc", "credentials.json", "secrets.yml", "secrets.yaml"}
-_PROGRESS_FIELDS = {"status", "evidence"}
+_PROGRESS_FIELDS = {"status", "evidence", "explicit_plan"}
 
 
 def output_contract_digest(contract: dict[str, Any]) -> str:
@@ -52,6 +52,15 @@ def output_contract_digest(contract: dict[str, Any]) -> str:
         definition, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str
     )
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+def _progress_fields(state: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "status": state.get("status", "planned"),
+        "evidence": state.get("evidence", []),
+        # The defaults above also cover progress nobody wrote down, which is not a plan.
+        "explicit_plan": state.get("status") == "planned" and state.get("evidence") == [],
+    }
 
 
 def _registry_contract(
@@ -156,8 +165,7 @@ def _registry_contract(
         entry = {
             **definition,
             "id": identifier,
-            "status": state.get("status", "planned"),
-            "evidence": state.get("evidence", []),
+            **_progress_fields(state),
         }
         section = "data_products" if definition["type"] == "dataset" else "human_outputs"
         sections[section].append(entry)
@@ -172,8 +180,7 @@ def _registry_contract(
             {
                 **definition,
                 "id": identifier,
-                "status": state.get("status", "planned"),
-                "evidence": state.get("evidence", []),
+                **_progress_fields(state),
             }
         )
     confirmations = progress.get("confirmations", {})
@@ -190,8 +197,7 @@ def _registry_contract(
         sections["machine_evidence"].append(
             {
                 **definition,
-                "status": state.get("status", "planned"),
-                "evidence": state.get("evidence", []),
+                **_progress_fields(state),
             }
         )
     if not isinstance(confirmations, dict):
@@ -447,9 +453,7 @@ def output_contract_state(root: Path, analysis: str | None = None) -> dict[str, 
                 ).append(entry)
                 if status != "complete" or entry["evidence_status"] != "valid":
                     all_required_complete = False
-                    # A planned item that names evidence makes a claim, so it stays a blocker.
-                    planned = status == "planned" and evidence == []
-                    result["planned_blockers" if planned else "blockers"].append(
+                    result["planned_blockers" if item["explicit_plan"] else "blockers"].append(
                         f"Required item {item['id']} is incomplete or lacks valid evidence."
                     )
             elif status == "deferred":

@@ -69,7 +69,7 @@ After explicit confirmation, save the returned `definition_digest` and human dec
 
 Issues and PRs that create or change declared outputs include one `Analysis: plot-depths` line next to `Closes #N`. Run `just ship-ready plot-depths` before opening the PR. It fails if the key is missing from `analyses` or its confirmation is stale. Plain `just ship-ready` checks the whole project, and engineering-only work omits the `Analysis:` line.
 
-Each item's status is `planned`, `complete`, `blocked`, or `deferred`. While `analysis.stage` is `exploratory`, a required item marked `planned` with `evidence: []` is a visible P2 finding that does not block `just ship-ready` or `just ci-check` by itself. It still keeps the contract `incomplete`, and it blocks `material` projects and any strict audit that `just release` runs. Every other unfinished required item blocks at every stage.
+Each item's status is `planned`, `complete`, `blocked`, or `deferred`. While `analysis.stage` is `exploratory`, a required item listed as above, with both `status: planned` and `evidence: []`, is a visible P2 finding that does not block `just ship-ready` or `just ci-check` by itself. It still keeps the contract `incomplete`, and it blocks `material` projects and any strict audit that `just release` runs. Every other unfinished required item blocks at every stage, including one with no entry.
 
 Running `astack run output-contract` without `--analysis` assembles the project-wide summary for reporting. Trace publication claims to actual artifacts, validation, provenance, parameters, and limitations, and separate planned or blocked outputs from completed ones.
 

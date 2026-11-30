@@ -91,13 +91,13 @@ Findings are prioritized from **P0** (data safety, such as a modified raw file) 
 
 ### Planned outputs
 
-Once a project declares `[scientific_outputs]`, each unfinished required item is a P1 finding that blocks `just ship-ready` and `just ci-check`. There is one exception, so you can confirm a full set of outputs and build them over several PRs. When `analysis.stage` is exactly `exploratory`, an item marked `planned` with `evidence: []` is a P2 finding that does not block by itself. This covers required outputs, validation, and machine evidence. Machine evidence is checked only when you name its analysis, as in `just ship-ready <analysis>`.
+Once a project declares `[scientific_outputs]`, each unfinished required item is a P1 finding that blocks `just ship-ready` and `just ci-check`. There is one exception, so you can confirm a full set of outputs and build them over several PRs. When `analysis.stage` is exactly `exploratory`, an item that the evidence file marks `status: planned` with `evidence: []` is a P2 finding that does not block by itself. This covers required outputs, validation, and machine evidence. Machine evidence is checked only when you name its analysis, as in `just ship-ready <analysis>`.
 
 Planned work still never counts as done:
 
 - The output contract stays `incomplete` and lists every planned item under `blockers`, and `release_readiness` is `not-assessed` at best.
 - `material` projects block on planned items, and so does a strict audit that runs as part of `RELEASE`.
-- At every stage, these still block: `deferred` or `blocked` items, a `planned` item that lists evidence, a `complete` item without valid evidence, invalid statuses, and any registry or confirmation problem.
+- At every stage, these still block: `deferred` or `blocked` items, items missing from the evidence file or missing their `status` or `evidence`, a `planned` item that lists evidence, a `complete` item without valid evidence, invalid statuses, and any registry or confirmation problem.
 
 ### Interpretive scientific review
 

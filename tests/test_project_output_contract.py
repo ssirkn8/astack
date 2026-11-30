@@ -235,6 +235,11 @@ def _blocking(result: dict[str, Any]) -> list[tuple[str, str]]:
         ("validation", "depth-qa", {"status": "planned", "evidence": ["reports/qa/qa.txt"]}),
         ("validation", "depth-qa", {"status": "planned", "evidence": "reports/qa/qa.txt"}),
         ("validation", "depth-qa", {"status": "planned", "evidence": None}),
+        # Defaults fill in what nobody wrote down, so a partial or absent entry is not a plan.
+        ("validation", "depth-qa", {"status": "planned"}),
+        ("validation", "depth-qa", {"evidence": []}),
+        ("outputs", "depth-figure", {}),
+        ("machine_evidence", "main", {}),
         ("machine_evidence", "main", {"run": {"status": "deferred", "evidence": []}}),
         ("machine_evidence", "main", {"run": {"status": "complete", "evidence": []}}),
     ],
@@ -273,6 +278,7 @@ def _add_uncovered_output(definitions: Path, progress: Path) -> None:
     registry = yaml.safe_load(definitions.read_text(encoding="utf-8"))
     registry["outputs"]["extra"] = {"type": "table", "role": "review", "description": "Extra."}
     definitions.write_text(yaml.safe_dump(registry), encoding="utf-8")
+    _set_progress(progress, "outputs", "extra", {"status": "planned", "evidence": []})
 
 
 def _break_registry(definitions: Path, progress: Path) -> None:
