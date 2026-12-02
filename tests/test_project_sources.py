@@ -618,3 +618,429 @@ def test_non_string_source_ids_are_findings(tmp_path: Path) -> None:
     assert by_check["source-id"].evidence == "'', 1"
     # Valid keys are still audited after the invalid ones are reported.
     assert by_check["source-fields"].evidence.startswith("x:")
+
+
+def _v2_source_record(path: str, checksum: str, title: str = "Dataset") -> dict[str, object]:
+    return {
+        "title": title,
+        "path": path,
+        "origin": "Provider archive",
+        "provider": "Provider",
+        "access_date": "2026-07-16",
+        "version": "2026-07-16",
+        "license": {"status": "known", "value": "MIT"},
+        "raw_checksum": checksum,
+        "sensitivity": {"status": "known", "value": "public"},
+        "allowed_outputs": ["internal-analysis"],
+        "redistribution": {"status": "known", "value": "permitted"},
+        "citation": {"status": "known", "value": "Provider (2026)"},
+    }
+
+
+def _chmod_tree(root: Path, *, writable: bool) -> None:
+    entries = [root, *sorted(root.rglob("*"), reverse=True)]
+    for entry in entries:
+        if entry.is_symlink():
+            continue
+        if entry.is_dir():
+            entry.chmod(0o755 if writable else 0o555)
+        elif entry.is_file():
+            entry.chmod(0o644 if writable else 0o444)
+
+
+def _shared_raw_worktrees(
+    tmp_path: Path, *, include_base_source: bool = True
+) -> tuple[Path, Path, Path]:
+    canonical = _project(tmp_path)
+    raw_dir = canonical / "data/raw"
+    raw_dir.mkdir(parents=True, exist_ok=True)
+    sources: dict[str, object] = {}
+    if include_base_source:
+        base_file = raw_dir / "base.csv"
+        base_file.write_text("id\n1\n", encoding="utf-8")
+        digest = "sha256:" + hashlib.sha256(base_file.read_bytes()).hexdigest()
+        sources["base"] = _v2_source_record("data/raw/base.csv", digest, title="Base")
+    (canonical / "data/sources.yml").write_text(
+        yaml.safe_dump({"schema_version": 2, "sources": sources}), encoding="utf-8"
+    )
+    _git_baseline(canonical)
+    _chmod_tree(raw_dir, writable=False)
+
+    wt_a = tmp_path / "wt-a"
+    wt_b = tmp_path / "wt-b"
+    subprocess.run(
+        ["git", "worktree", "add", "-b", "branch-a", str(wt_a)],
+        cwd=canonical,
+        check=True,
+        capture_output=True,
+    )
+    subprocess.run(
+        ["git", "worktree", "add", "-b", "branch-b", str(wt_b)],
+        cwd=canonical,
+        check=True,
+        capture_output=True,
+    )
+    project_tool.share_raw_inputs(wt_a, apply=True)
+    project_tool.share_raw_inputs(wt_b, apply=True)
+    return canonical, wt_a, wt_b
+
+
+def test_shared_raw_source_declared_in_sibling_worktree_reports_p2_note(tmp_path: Path) -> None:
+    canonical, wt_a, wt_b = _shared_raw_worktrees(tmp_path)
+    raw_dir = canonical / "data/raw"
+    try:
+        _chmod_tree(raw_dir, writable=True)
+        extra = wt_a / "data/raw/extra.csv"
+        extra.write_text("value\n2\n", encoding="utf-8")
+        dataset_dir = wt_a / "data/raw/dataset"
+        dataset_dir.mkdir()
+        (dataset_dir / "part1.csv").write_text("a\n1\n", encoding="utf-8")
+        (dataset_dir / "part2.csv").write_text("b\n2\n", encoding="utf-8")
+        _chmod_tree(raw_dir, writable=False)
+
+        base_data = yaml.safe_load((canonical / "data/sources.yml").read_text(encoding="utf-8"))
+        a_sources = dict(base_data["sources"])
+        a_sources["extra"] = _v2_source_record(
+            "data/raw/extra.csv",
+            "sha256:" + hashlib.sha256(extra.read_bytes()).hexdigest(),
+            title="Extra",
+        )
+        a_sources["dataset"] = _v2_source_record(
+            "data/raw/dataset",
+            "sha256-tree-v2:" + project_tool._tree_sha256_v2(dataset_dir),
+            title="Dataset",
+        )
+        (wt_a / "data/sources.yml").write_text(
+            yaml.safe_dump({"schema_version": 2, "sources": a_sources}), encoding="utf-8"
+        )
+
+        a_findings: list[project_tool.Finding] = []
+        project_tool._check_sources(wt_a, a_findings)
+        assert a_findings == []
+
+        for checkout in (wt_b, canonical):
+            findings: list[project_tool.Finding] = []
+            project_tool._check_sources(checkout, findings)
+            assert len(findings) == 1
+            note = findings[0]
+            assert note.priority == "P2"
+            assert note.area == "provenance"
+            assert note.check == "raw-source-coverage-other-worktree"
+            assert note.evidence == "other_worktree_count=3"
+            assert note.sensitive is True
+            # Full audit must not report blocking P0/P1 provenance findings.
+            audit_result = project_tool.audit(checkout)
+            blocking = [
+                item
+                for item in audit_result["findings"]
+                if item["priority"] in {"P0", "P1"} and item["area"] == "provenance"
+            ]
+            assert blocking == []
+    finally:
+        _chmod_tree(raw_dir, writable=True)
+
+
+def test_undeclared_shared_raw_file_still_blocks_all_worktrees(tmp_path: Path) -> None:
+    canonical, wt_a, wt_b = _shared_raw_worktrees(tmp_path)
+    raw_dir = canonical / "data/raw"
+    try:
+        _chmod_tree(raw_dir, writable=True)
+        extra = wt_a / "data/raw/extra.csv"
+        extra.write_text("value\n2\n", encoding="utf-8")
+        orphan = wt_a / "data/raw/orphan.csv"
+        orphan.write_text("value\n99\n", encoding="utf-8")
+        _chmod_tree(raw_dir, writable=False)
+
+        base_data = yaml.safe_load((canonical / "data/sources.yml").read_text(encoding="utf-8"))
+        a_sources = dict(base_data["sources"])
+        a_sources["extra"] = _v2_source_record(
+            "data/raw/extra.csv",
+            "sha256:" + hashlib.sha256(extra.read_bytes()).hexdigest(),
+            title="Extra",
+        )
+        (wt_a / "data/sources.yml").write_text(
+            yaml.safe_dump({"schema_version": 2, "sources": a_sources}), encoding="utf-8"
+        )
+
+        for checkout, expect_other_note in ((wt_a, False), (wt_b, True), (canonical, True)):
+            findings: list[project_tool.Finding] = []
+            project_tool._check_sources(checkout, findings)
+            by_check = {item.check: item for item in findings}
+            assert "raw-source-coverage" in by_check
+            assert by_check["raw-source-coverage"].priority == "P1"
+            assert by_check["raw-source-coverage"].evidence == "uncovered_count=1"
+            assert by_check["raw-source-coverage"].sensitive is True
+            assert ("raw-source-coverage-other-worktree" in by_check) is expect_other_note
+    finally:
+        _chmod_tree(raw_dir, writable=True)
+
+
+@pytest.mark.parametrize(
+    "mode",
+    [
+        "wrong_checksum",
+        "legacy_tree_v1",
+        "malformed_yaml",
+        "bad_schema_version",
+        "symlinked_sources_yml",
+        "locked_broken_git",
+        "locked_copied_git",
+    ],
+)
+def test_invalid_sibling_metadata_or_checksum_does_not_excuse_shared_raw_file(
+    tmp_path: Path, mode: str
+) -> None:
+    canonical, wt_a, wt_b = _shared_raw_worktrees(tmp_path)
+    raw_dir = canonical / "data/raw"
+    try:
+        _chmod_tree(raw_dir, writable=True)
+        if mode == "legacy_tree_v1":
+            dataset = wt_a / "data/raw/legacy_dir"
+            dataset.mkdir()
+            (dataset / "part.csv").write_text("value\n2\n", encoding="utf-8")
+            extra_path = "data/raw/legacy_dir"
+            valid_digest = "sha256-tree-v1:" + project_tool._tree_sha256(dataset)
+        else:
+            extra = wt_a / "data/raw/extra.csv"
+            extra.write_text("value\n2\n", encoding="utf-8")
+            extra_path = "data/raw/extra.csv"
+            valid_digest = "sha256:" + hashlib.sha256(extra.read_bytes()).hexdigest()
+        _chmod_tree(raw_dir, writable=False)
+
+        base_data = yaml.safe_load((canonical / "data/sources.yml").read_text(encoding="utf-8"))
+        a_sources = dict(base_data["sources"])
+        a_sources["extra"] = _v2_source_record(
+            extra_path,
+            "sha256:" + ("0" * 64) if mode == "wrong_checksum" else valid_digest,
+            title="Extra",
+        )
+
+        sibling_sources_path = wt_a / "data/sources.yml"
+        if mode == "malformed_yaml":
+            sibling_sources_path.write_text(
+                "schema_version: 2\nsources: [unclosed\n", encoding="utf-8"
+            )
+        elif mode == "bad_schema_version":
+            sibling_sources_path.write_text(
+                yaml.safe_dump({"schema_version": 99, "sources": a_sources}), encoding="utf-8"
+            )
+        elif mode == "symlinked_sources_yml":
+            outside = tmp_path / "outside-sources.yml"
+            outside.write_text(
+                yaml.safe_dump({"schema_version": 2, "sources": a_sources}), encoding="utf-8"
+            )
+            sibling_sources_path.unlink()
+            sibling_sources_path.symlink_to(outside)
+        elif mode in {"locked_broken_git", "locked_copied_git"}:
+            sibling_sources_path.write_text(
+                yaml.safe_dump({"schema_version": 2, "sources": a_sources}), encoding="utf-8"
+            )
+            subprocess.run(
+                ["git", "worktree", "lock", str(wt_a)],
+                cwd=canonical,
+                check=True,
+                capture_output=True,
+            )
+            pointer = (
+                (wt_b / ".git").read_text(encoding="utf-8")
+                if mode == "locked_copied_git"
+                else "gitdir: /nonexistent/worktree\n"
+            )
+            (wt_a / ".git").write_text(pointer, encoding="utf-8")
+        else:
+            sibling_sources_path.write_text(
+                yaml.safe_dump({"schema_version": 2, "sources": a_sources}), encoding="utf-8"
+            )
+
+        findings: list[project_tool.Finding] = []
+        project_tool._check_sources(wt_b, findings)
+        by_check = {item.check: item for item in findings}
+        assert "raw-source-coverage" in by_check
+        assert by_check["raw-source-coverage"].priority == "P1"
+        assert by_check["raw-source-coverage"].evidence == "uncovered_count=1"
+        assert "raw-source-coverage-other-worktree" not in by_check
+    finally:
+        _chmod_tree(raw_dir, writable=True)
+
+
+def test_empty_sources_branch_does_not_fail_source_coverage_for_sibling_raw_files(
+    tmp_path: Path,
+) -> None:
+    canonical, wt_a, wt_b = _shared_raw_worktrees(tmp_path, include_base_source=False)
+    raw_dir = canonical / "data/raw"
+    try:
+        # Remove starter package modules so this checkout has no analytical code yet.
+        for path in (wt_b / "src").rglob("*.py"):
+            if path.name != "__init__.py":
+                path.unlink()
+        _chmod_tree(raw_dir, writable=True)
+        first = wt_a / "data/raw/first.csv"
+        first.write_text("value\n1\n", encoding="utf-8")
+        _chmod_tree(raw_dir, writable=False)
+
+        (wt_a / "data/sources.yml").write_text(
+            yaml.safe_dump(
+                {
+                    "schema_version": 2,
+                    "sources": {
+                        "first": _v2_source_record(
+                            "data/raw/first.csv",
+                            "sha256:" + hashlib.sha256(first.read_bytes()).hexdigest(),
+                            title="First",
+                        )
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        findings: list[project_tool.Finding] = []
+        project_tool._check_sources(wt_b, findings)
+        assert [item.check for item in findings] == ["raw-source-coverage-other-worktree"]
+        assert findings[0].priority == "P2"
+        assert findings[0].evidence == "other_worktree_count=1"
+
+        # Adding an undeclared file must still trigger blocking source-coverage P1.
+        _chmod_tree(raw_dir, writable=True)
+        (wt_a / "data/raw/orphan.csv").write_text("value\n2\n", encoding="utf-8")
+        _chmod_tree(raw_dir, writable=False)
+        findings_with_orphan: list[project_tool.Finding] = []
+        project_tool._check_sources(wt_b, findings_with_orphan)
+        by_check = {item.check: item for item in findings_with_orphan}
+        assert by_check["source-coverage"].priority == "P1"
+        assert by_check["source-coverage"].evidence == (
+            "raw_files=1, analytical_code=0, notebooks=0, reports=0"
+        )
+        assert by_check["raw-source-coverage-other-worktree"].priority == "P2"
+    finally:
+        _chmod_tree(raw_dir, writable=True)
+
+
+def test_non_shared_worktree_and_non_git_directory_fail_closed(tmp_path: Path) -> None:
+    canonical, wt_a, wt_b = _shared_raw_worktrees(tmp_path)
+    raw_dir = canonical / "data/raw"
+    try:
+        _chmod_tree(raw_dir, writable=True)
+        extra = wt_a / "data/raw/extra.csv"
+        extra.write_text("value\n2\n", encoding="utf-8")
+        _chmod_tree(raw_dir, writable=False)
+
+        base_data = yaml.safe_load((canonical / "data/sources.yml").read_text(encoding="utf-8"))
+        a_sources = dict(base_data["sources"])
+        a_sources["extra"] = _v2_source_record(
+            "data/raw/extra.csv",
+            "sha256:" + hashlib.sha256(extra.read_bytes()).hexdigest(),
+            title="Extra",
+        )
+        (wt_a / "data/sources.yml").write_text(
+            yaml.safe_dump({"schema_version": 2, "sources": a_sources}), encoding="utf-8"
+        )
+
+        # Worktree C has its own unshared data/raw directory, not linked via share-raw.
+        wt_c = tmp_path / "wt-c"
+        subprocess.run(
+            ["git", "worktree", "add", "-b", "branch-c", str(wt_c)],
+            cwd=canonical,
+            check=True,
+            capture_output=True,
+        )
+        (wt_c / "data/raw").mkdir(parents=True, exist_ok=True)
+        (wt_c / "data/raw/base.csv").write_text("id\n1\n", encoding="utf-8")
+        (wt_c / "data/raw/extra.csv").write_text("value\n2\n", encoding="utf-8")
+
+        c_findings: list[project_tool.Finding] = []
+        project_tool._check_sources(wt_c, c_findings)
+        c_by_check = {item.check: item for item in c_findings}
+        assert c_by_check["raw-source-coverage"].priority == "P1"
+        assert c_by_check["raw-source-coverage"].evidence == "uncovered_count=1"
+        assert "raw-source-coverage-other-worktree" not in c_by_check
+
+        # Non-Git project fails closed to normal P1 behavior.
+        non_git_root = tmp_path / "non-git"
+        non_git_root.mkdir()
+        non_git = _project(non_git_root)
+        (non_git / "data/raw").mkdir(parents=True, exist_ok=True)
+        base_file = non_git / "data/raw/base.csv"
+        base_file.write_text("id\n1\n", encoding="utf-8")
+        (non_git / "data/raw/orphan.csv").write_text("x\n2\n", encoding="utf-8")
+        (non_git / "data/sources.yml").write_text(
+            yaml.safe_dump(
+                {
+                    "schema_version": 2,
+                    "sources": {
+                        "base": _v2_source_record(
+                            "data/raw/base.csv",
+                            "sha256:" + hashlib.sha256(base_file.read_bytes()).hexdigest(),
+                        )
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+        ng_findings: list[project_tool.Finding] = []
+        project_tool._check_sources(non_git, ng_findings)
+        ng_by_check = {item.check: item for item in ng_findings}
+        assert ng_by_check["raw-source-coverage"].priority == "P1"
+        assert ng_by_check["raw-source-coverage"].evidence == "uncovered_count=1"
+        assert "raw-source-coverage-other-worktree" not in ng_by_check
+
+        # An unregistered directory with a copied `.git` pointer fails closed too.
+        spoof_root = tmp_path / "spoof-parent"
+        spoof_root.mkdir()
+        spoof = _project(spoof_root)
+        (spoof / ".git").write_text((wt_b / ".git").read_text(encoding="utf-8"), encoding="utf-8")
+        (spoof / "data/raw").rmdir()
+        (spoof / "data/raw").symlink_to(raw_dir.resolve(), target_is_directory=True)
+        (spoof / "data/sources.yml").write_text(
+            (canonical / "data/sources.yml").read_text(encoding="utf-8"), encoding="utf-8"
+        )
+        spoof_findings: list[project_tool.Finding] = []
+        project_tool._check_sources(spoof, spoof_findings)
+        spoof_by_check = {item.check: item for item in spoof_findings}
+        assert spoof_by_check["raw-source-coverage"].priority == "P1"
+        assert spoof_by_check["raw-source-coverage"].evidence == "uncovered_count=1"
+        assert "raw-source-coverage-other-worktree" not in spoof_by_check
+    finally:
+        _chmod_tree(raw_dir, writable=True)
+
+
+def test_removed_sibling_worktree_turns_orphaned_raw_file_into_p1(tmp_path: Path) -> None:
+    canonical, wt_a, wt_b = _shared_raw_worktrees(tmp_path)
+    raw_dir = canonical / "data/raw"
+    try:
+        _chmod_tree(raw_dir, writable=True)
+        extra = wt_a / "data/raw/extra.csv"
+        extra.write_text("value\n2\n", encoding="utf-8")
+        _chmod_tree(raw_dir, writable=False)
+
+        base_data = yaml.safe_load((canonical / "data/sources.yml").read_text(encoding="utf-8"))
+        a_sources = dict(base_data["sources"])
+        a_sources["extra"] = _v2_source_record(
+            "data/raw/extra.csv",
+            "sha256:" + hashlib.sha256(extra.read_bytes()).hexdigest(),
+            title="Extra",
+        )
+        (wt_a / "data/sources.yml").write_text(
+            yaml.safe_dump({"schema_version": 2, "sources": a_sources}), encoding="utf-8"
+        )
+
+        before: list[project_tool.Finding] = []
+        project_tool._check_sources(wt_b, before)
+        assert [item.check for item in before] == ["raw-source-coverage-other-worktree"]
+
+        subprocess.run(
+            ["git", "worktree", "remove", "--force", str(wt_a)],
+            cwd=canonical,
+            check=True,
+            capture_output=True,
+        )
+
+        for checkout in (wt_b, canonical):
+            after: list[project_tool.Finding] = []
+            project_tool._check_sources(checkout, after)
+            by_check = {item.check: item for item in after}
+            assert by_check["raw-source-coverage"].priority == "P1"
+            assert by_check["raw-source-coverage"].evidence == "uncovered_count=1"
+            assert "raw-source-coverage-other-worktree" not in by_check
+    finally:
+        _chmod_tree(raw_dir, writable=True)

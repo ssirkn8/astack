@@ -33,11 +33,13 @@ from .common import (
     date,
     datetime,
     external_root,
+    git_worktrees,
     hashlib,
     json,
     os,
     project_config,
     re,
+    stat,
     tomllib,
     yaml,
 )
@@ -851,6 +853,213 @@ def _outside_project_git(root: Path, relative: Path) -> bool:
     return False
 
 
+def _git_worktree_identity(path: Path) -> tuple[Path, Path, Path] | None:
+    """Return resolved (toplevel, common_dir, git_dir) for a valid Git checkout, else None."""
+    try:
+        result = _run(
+            ["git", "rev-parse", "--show-toplevel", "--git-common-dir", "--git-dir"],
+            cwd=path,
+        )
+    except OSError:
+        return None
+    if result.returncode != 0:
+        return None
+    lines = result.stdout.splitlines()
+    if len(lines) != 3 or any(not line.strip() for line in lines):
+        return None
+    try:
+        toplevel = Path(lines[0].strip()).resolve()
+        common = Path(lines[1].strip())
+        common_dir = (common if common.is_absolute() else path / common).resolve()
+        git_entry = Path(lines[2].strip())
+        git_dir = (git_entry if git_entry.is_absolute() else path / git_entry).resolve()
+    except (OSError, RuntimeError):
+        return None
+    return toplevel, common_dir, git_dir
+
+
+def _is_verified_worktree(
+    worktree_path: Path, root_common_dir: Path, *, is_canonical: bool
+) -> bool:
+    """Confirm `worktree_path` is a live checkout linked bidirectionally to `root_common_dir`."""
+    identity = _git_worktree_identity(worktree_path)
+    if identity is None:
+        return False
+    toplevel, common_dir, git_dir = identity
+    if toplevel != worktree_path or common_dir != root_common_dir:
+        return False
+    if is_canonical:
+        return git_dir == common_dir
+    dot_git = toplevel / ".git"
+    if git_dir == common_dir or dot_git.is_symlink():
+        return False
+    # Linked worktrees store a back-pointer in `<git_dir>/gitdir` to their own `.git` file, so a
+    # copied `.git` pointer from another worktree does not verify here.
+    backref = git_dir / "gitdir"
+    try:
+        if not backref.is_file():
+            return False
+        raw_target = Path(backref.read_text(encoding="utf-8").strip())
+        resolved_target = (
+            raw_target if raw_target.is_absolute() else git_dir / raw_target
+        ).resolve()
+    except (OSError, RuntimeError, UnicodeError):
+        return False
+    return resolved_target == dot_git.resolve()
+
+
+def _sibling_worktrees_sharing_raw(root: Path, raw_dir: Path) -> list[Path]:
+    """Return active sibling Git worktrees whose data/raw resolves to `raw_dir`."""
+    try:
+        resolved_root = root.resolve()
+        records = git_worktrees(root)
+    except (OSError, RuntimeError, ValueError):
+        return []
+    root_identity = _git_worktree_identity(root)
+    if root_identity is None or root_identity[0] != resolved_root:
+        return []
+    root_common_dir = root_identity[1]
+    active_entries: list[tuple[int, Path]] = []
+    for index, record in enumerate(records):
+        worktree_value = record.get("worktree")
+        if not isinstance(worktree_value, str) or not worktree_value:
+            continue
+        if record.get("prunable") or record.get("bare"):
+            continue
+        try:
+            worktree_path = Path(worktree_value).resolve()
+        except (OSError, RuntimeError):
+            continue
+        if worktree_path.is_dir():
+            active_entries.append((index, worktree_path))
+    root_match = next((index for index, path in active_entries if path == resolved_root), None)
+    if root_match is None or not _is_verified_worktree(
+        resolved_root, root_common_dir, is_canonical=root_match == 0
+    ):
+        return []
+    siblings: list[Path] = []
+    seen: set[Path] = set()
+    for index, worktree_path in active_entries:
+        if worktree_path == resolved_root or worktree_path in seen:
+            continue
+        sibling_raw = worktree_path / "data" / "raw"
+        try:
+            if not sibling_raw.is_dir() or sibling_raw.resolve() != raw_dir:
+                continue
+        except (OSError, RuntimeError):
+            continue
+        if not _is_verified_worktree(worktree_path, root_common_dir, is_canonical=index == 0):
+            continue
+        seen.add(worktree_path)
+        siblings.append(worktree_path)
+    return siblings
+
+
+def _sibling_covered_raw_files(root: Path, uncovered: list[Path]) -> set[Path]:
+    """Return resolved paths in `uncovered` verified by a sibling worktree sharing data/raw."""
+    if yaml is None or not uncovered:
+        return set()
+    try:
+        raw_dir = (root / "data" / "raw").resolve()
+    except (OSError, RuntimeError):
+        return set()
+    if not raw_dir.is_dir():
+        return set()
+    remaining: set[Path] = set()
+    for path in uncovered:
+        try:
+            resolved = path.resolve()
+        except (OSError, RuntimeError):
+            continue
+        if resolved.is_relative_to(raw_dir):
+            remaining.add(resolved)
+    if not remaining:
+        return set()
+    covered: set[Path] = set()
+    for sibling in _sibling_worktrees_sharing_raw(root, raw_dir):
+        if not remaining:
+            break
+        try:
+            sources_path = _safe_managed_path(sibling, "data/sources.yml")
+            if not stat.S_ISREG(sources_path.lstat().st_mode):
+                continue
+            data = yaml.safe_load(sources_path.read_text(encoding="utf-8")) or {}
+        except (OSError, RuntimeError, UnicodeError, ValueError, yaml.YAMLError):
+            continue
+        if not isinstance(data, dict):
+            continue
+        schema_version = data.get("schema_version", 1)
+        if type(schema_version) is not int or schema_version not in {1, 2}:
+            continue
+        sibling_sources = data.get("sources")
+        if not isinstance(sibling_sources, dict):
+            continue
+        for source_id, value in sorted(
+            (key, record)
+            for key, record in sibling_sources.items()
+            if isinstance(key, str) and key.strip()
+        ):
+            if not remaining:
+                break
+            if not isinstance(value, dict) or value.get("storage", "snapshot") != "snapshot":
+                continue
+            raw_path_value = value.get("path")
+            if not isinstance(raw_path_value, str):
+                continue
+            path_value = raw_path_value.strip()
+            if (
+                not path_value
+                or "\x00" in path_value
+                or "://" in path_value
+                or path_value.startswith(IN_PLACE_PREFIX)
+            ):
+                continue
+            relative = Path(path_value)
+            if (
+                relative.is_absolute()
+                or ".." in relative.parts
+                or len(relative.parts) < 2
+                or relative.parts[:2] != ("data", "raw")
+            ):
+                continue
+            checksum = _expected_checksum(value.get("raw_checksum"))
+            if checksum is None:
+                continue
+            try:
+                source_path = _local_source_path(sibling, path_value)
+                if source_path is None or not source_path.is_relative_to(raw_dir):
+                    continue
+                if not source_path.exists():
+                    continue
+                # Hash only sibling entries that can cover a still-uncovered file so strict audits
+                # do not re-hash shared snapshots already verified by this checkout.
+                if source_path.is_file():
+                    if source_path not in remaining:
+                        continue
+                elif source_path.is_dir():
+                    if not any(source_path in candidate.parents for candidate in remaining):
+                        continue
+                else:
+                    continue
+                mismatches: list[Finding] = []
+                matched = _check_source_bytes(source_path, source_id, checksum, mismatches)
+            except (OSError, RuntimeError, ValueError):
+                continue
+            # `_check_source_bytes` still returns covered paths on mismatch or legacy v1 trees, so
+            # require zero checksum findings before crediting sibling coverage.
+            if mismatches:
+                continue
+            for item in matched:
+                try:
+                    resolved_item = item.resolve()
+                except (OSError, RuntimeError):
+                    continue
+                if resolved_item in remaining and resolved_item.is_relative_to(source_path):
+                    covered.add(resolved_item)
+                    remaining.remove(resolved_item)
+    return covered
+
+
 def _check_sources(root: Path, findings: list[Finding]) -> None:
     path = root / "data" / "sources.yml"
     if not path.exists():
@@ -918,20 +1127,6 @@ def _check_sources(root: Path, findings: list[Finding]) -> None:
     )
     reports_dir = root / "reports"
     reports = list(reports_dir.rglob("*.qmd")) if reports_dir.exists() else []
-    if (raw_files or source_code or notebooks or reports) and not sources:
-        findings.append(
-            _finding(
-                "P1",
-                "provenance",
-                "source-coverage",
-                "Data or analytical artifacts exist but no provenance records are defined.",
-                (
-                    f"raw_files={len(raw_files)}, analytical_code={len(source_code)}, "
-                    f"notebooks={len(notebooks)}, reports={len(reports)}"
-                ),
-                sensitive=True,
-            )
-        )
     invalid_ids = sorted(
         repr(key) for key in sources if not isinstance(key, str) or not key.strip()
     )
@@ -1136,14 +1331,45 @@ def _check_sources(root: Path, findings: list[Finding]) -> None:
         if source_path and source_path.exists() and checksum:
             covered_raw.update(_check_source_bytes(source_path, str(source_id), checksum, findings))
     uncovered = [path for path in raw_files if path.resolve() not in covered_raw]
-    if uncovered and sources:
+    covered_elsewhere_paths = _sibling_covered_raw_files(root, uncovered) if uncovered else set()
+    covered_elsewhere = [path for path in uncovered if path.resolve() in covered_elsewhere_paths]
+    truly_uncovered = [path for path in uncovered if path.resolve() not in covered_elsewhere_paths]
+    if (truly_uncovered or source_code or notebooks or reports) and not sources:
+        findings.append(
+            _finding(
+                "P1",
+                "provenance",
+                "source-coverage",
+                "Data or analytical artifacts exist but no provenance records are defined.",
+                (
+                    f"raw_files={len(truly_uncovered)}, analytical_code={len(source_code)}, "
+                    f"notebooks={len(notebooks)}, reports={len(reports)}"
+                ),
+                sensitive=True,
+            )
+        )
+    if covered_elsewhere:
+        findings.append(
+            _finding(
+                "P2",
+                "provenance",
+                "raw-source-coverage-other-worktree",
+                (
+                    "Some shared raw snapshots are covered by sources declared in other active "
+                    "worktrees rather than this checkout."
+                ),
+                f"other_worktree_count={len(covered_elsewhere)}",
+                sensitive=True,
+            )
+        )
+    if truly_uncovered and sources:
         findings.append(
             _finding(
                 "P1",
                 "provenance",
                 "raw-source-coverage",
                 "Some local raw snapshots are not covered by a source path and checksum.",
-                f"uncovered_count={len(uncovered)}",
+                f"uncovered_count={len(truly_uncovered)}",
                 sensitive=True,
             )
         )
