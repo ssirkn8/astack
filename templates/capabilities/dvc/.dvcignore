@@ -1,1 +1,3 @@
 # Paths DVC should not scan. Same syntax as .gitignore.
+__pycache__/
+*.py[cod]

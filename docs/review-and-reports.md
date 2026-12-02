@@ -10,7 +10,7 @@ Code review on pull requests catches bugs inside a single change, but several cl
 
 - **DVC stages.** Each stage is one step. `foreach` and `matrix` items collapse into one step because they run the same code, with a table listing every item and a warning if any item's command differs.
 - **Shared code.** Any code file used by two or more steps gets its own shared-code page, so changing it requires one review instead of one per step.
-- **Step scope.** A step's checksum covers its declared non-data `deps`, its resolved commands, and its declared parameter values. Editing another step's parameter does not reset sign-off. `uv.lock` is excluded.
+- **Step scope.** A step's checksum covers its declared non-data `deps`, its resolved commands, and its declared parameter values. Editing another step's parameter does not reset sign-off. `uv.lock` and `.python-version` are excluded.
 - **Non-DVC projects.** Projects without DVC have one step covering the declared reproduction command plus tracked files under `src/` and `scripts/`.
 
 ### Reading and signing off

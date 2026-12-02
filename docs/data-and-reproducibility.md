@@ -136,7 +136,7 @@ A rerun is marked `verified` only when every declared output matches the promote
 In a DVC project, `just outputs` (`astack run outputs`) labels every output `current`, `outdated`, `missing`, or `unknown` along with the reason.
 
 - An output is `current` when its stage's `deps`, `params`, and `outs` in `dvc.yaml` still match `dvc.lock` and its last run passed dependency checks.
-- Keep `dvc.yaml` deps coarse (for example your whole `src/<pkg>` package, the stage script, `data/raw`, and `uv.lock`) and set `cache: false` on outputs so DVC tracks staleness without duplicating large files.
+- Keep `dvc.yaml` deps coarse (for example your whole `src/<pkg>` package, the stage script, `data/raw`, `uv.lock`, and `.python-version`) and set `cache: false` on outputs so DVC tracks staleness without duplicating large files. `pyproject.toml` is left out by default because `uv.lock` already captures package dependencies while non-runtime edits in `pyproject.toml` would trigger unnecessary reruns and review resets.
 - astack queries DVC's resolved pipeline graph, so `foreach`, `matrix`, `wdir`, and `.dvcignore` behave as DVC sees them.
 - Frozen stages and stages that read undeclared files under `data/interim/`, `data/processed/`, `evidence/`, `artifacts/`, `reports/figures/`, `reports/tables/`, or `scratch/` are labeled `unknown`. Staleness propagates downstream, and `unknown` wins.
 

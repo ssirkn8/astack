@@ -89,7 +89,13 @@ def test_a_dvc_steps_code_is_its_non_data_deps(
         + '\n[reproduction]\nengine = "dvc"\n',
         encoding="utf-8",
     )
-    for relative in ("scripts/train.py", "src/pkg/core.py", "config.yaml", "data/raw/in.csv"):
+    for relative in (
+        "scripts/train.py",
+        "src/pkg/core.py",
+        "config.yaml",
+        "data/raw/in.csv",
+        ".python-version",
+    ):
         path = target / relative
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("x", encoding="utf-8")
@@ -104,6 +110,7 @@ def test_a_dvc_steps_code_is_its_non_data_deps(
             {"path": "data/raw"},
             {"path": "evidence/other/features.json"},
             {"path": "uv.lock"},
+            {"path": ".python-version"},
             {"path": "params.yaml", "params": {"train.rate": 2}, "params_missing": []},
         ],
         "outs": [{"path": "evidence/model/metrics.json"}],
@@ -119,8 +126,68 @@ def test_a_dvc_steps_code_is_its_non_data_deps(
     units, problem = project_tool._review_units(target, project_tool._project_config(target))
     assert problem is None
     assert units["train"]["files"] == ["config.yaml", "scripts/train.py", "src/pkg/core.py"]
+    assert ".python-version" not in units["train"]["items"][0]["code"]
     assert units["train"]["params"] == {"train": {"params.yaml:train.rate": 2}}
     assert units["train"]["unknown"] is None
+
+
+def test_python_version_dep_never_creates_or_resets_code_review(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = _project(tmp_path)
+    config = target / ".astack/project.toml"
+    config.write_text(
+        config.read_text(encoding="utf-8").replace("tools = []", 'tools = ["dvc"]')
+        + '\n[reproduction]\nengine = "dvc"\n',
+        encoding="utf-8",
+    )
+    (target / "scripts/step_a.py").write_text("print('a')\n", encoding="utf-8")
+    (target / "scripts/step_b.py").write_text("print('b')\n", encoding="utf-8")
+    (target / ".python-version").write_text("3.12\n", encoding="utf-8")
+    _git_baseline(target)
+    subprocess.run(["git", "config", "user.name", "Reviewer"], cwd=target, check=True)
+    stages = [
+        {
+            "name": "step_a",
+            "cmd": "python scripts/step_a.py",
+            "deps": [
+                {"path": "scripts/step_a.py"},
+                {"path": "uv.lock"},
+                {"path": ".python-version"},
+            ],
+            "outs": [{"path": "evidence/a/out.txt"}],
+        },
+        {
+            "name": "step_b",
+            "cmd": "python scripts/step_b.py",
+            "deps": [
+                {"path": "scripts/step_b.py"},
+                {"path": "uv.lock"},
+                {"path": ".python-version"},
+            ],
+            "outs": [{"path": "evidence/b/out.txt"}],
+        },
+    ]
+    monkeypatch.setattr(
+        project_tool,
+        "_dvc_pipeline",
+        lambda root, targets=None, read_only=False, stages_only=False: (
+            {"status": {}, "stages": stages},
+            "",
+        ),
+    )
+
+    rows = _rows(target)
+    assert set(rows) == {"step_a", "step_b"}
+    assert rows["step_a"]["files"] == ["scripts/step_a.py"]
+    assert rows["step_b"]["files"] == ["scripts/step_b.py"]
+
+    project_tool.record_review(target, "step_a")
+    assert _rows(target)["step_a"]["status"] == "reviewed"
+
+    (target / ".python-version").write_text("3.13\n", encoding="utf-8")
+    _commit(target, "bump python version")
+    assert _rows(target)["step_a"]["status"] == "reviewed"
 
 
 def test_review_status_shows_only_the_persons_work(tmp_path: Path) -> None:

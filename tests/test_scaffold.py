@@ -184,9 +184,14 @@ def test_tools_are_opt_in(tmp_path: Path) -> None:
     pipeline = (target / "dvc.yaml").read_text(encoding="utf-8")
     assert "stages: {}" in pipeline
     assert "src/coastal_study" in pipeline
+    assert "- uv.lock" in pipeline
+    assert "- .python-version" in pipeline
+    assert "pyproject.toml" in pipeline
     assert "cache: false" in pipeline
     assert (target / ".dvc/config").exists()
-    assert (target / ".dvcignore").exists()
+    dvcignore = (target / ".dvcignore").read_text(encoding="utf-8")
+    assert "__pycache__/" in dvcignore
+    assert "*.py[cod]" in dvcignore
     assert not (target / "notebooks/explore.py").exists()
     assert (target / "reports/report.qmd").exists()
     pyproject = (target / "pyproject.toml").read_text(encoding="utf-8")
