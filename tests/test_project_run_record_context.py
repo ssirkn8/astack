@@ -84,6 +84,60 @@ def test_unconfigured_seed_is_recorded_as_absent(tmp_path: Path) -> None:
     assert (target / "data/processed/analysis/result.txt").read_text() == "unset\n"
 
 
+def test_reproduction_state_records_candidate_workflow_version(tmp_path: Path) -> None:
+    import json
+
+    target = _project(tmp_path)
+    _material(target)
+    manifest_path = target / ".astack/manifest.json"
+    version_path = target / ".astack/version"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    version = manifest["workflow_version"]
+
+    # A candidate marker against a non-candidate manifest must be rejected before recording.
+    version_path.write_text(f"v{version}+candidate.abcdef1\n", encoding="utf-8")
+    _git_baseline(target)
+    with pytest.raises(RuntimeError, match="does not match installed manifest"):
+        project_tool._reproduction_state(target)
+    with pytest.raises(RuntimeError, match="does not match installed manifest"):
+        project_tool.run_reproduction(target)
+
+    # Matching candidate manifest + marker records the candidate version in provenance.
+    manifest["source"] = {
+        "kind": "candidate",
+        "commit": "abcdef1" + "0" * 33,
+        "published": False,
+    }
+    manifest["managed_components"]["runtime.version"]["sha256"] = hashlib.sha256(
+        version_path.read_bytes()
+    ).hexdigest()
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    _git_baseline(target)
+
+    state = project_tool._reproduction_state(target)
+    assert state["workflow_version"] == f"{version}+candidate.abcdef1"
+    record = project_tool.run_reproduction(target)["provenance"]
+    assert record["workflow_version"] == f"{version}+candidate.abcdef1"
+
+    # A mismatched candidate SHA is rejected too.
+    version_path.write_text(f"v{version}+candidate.1234567\n", encoding="utf-8")
+    manifest["managed_components"]["runtime.version"]["sha256"] = hashlib.sha256(
+        version_path.read_bytes()
+    ).hexdigest()
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    _git_baseline(target)
+    with pytest.raises(RuntimeError, match="does not match installed manifest"):
+        project_tool.run_reproduction(target)
+
+    # A missing .astack/version file is rejected when the manifest exists.
+    version_path.unlink()
+    _git_baseline(target)
+    with pytest.raises(RuntimeError, match="version file is missing"):
+        project_tool._reproduction_state(target)
+    with pytest.raises(RuntimeError, match="version file is missing"):
+        project_tool.run_reproduction(target)
+
+
 @pytest.mark.parametrize("seed", ['"42"', "4.2", "true"])
 def test_non_integer_seed_is_rejected(tmp_path: Path, seed: str) -> None:
     target = _project(tmp_path)

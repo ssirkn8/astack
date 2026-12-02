@@ -1270,6 +1270,24 @@ def _safe_managed_path(root: Path, relative: str) -> Path:
     return candidate
 
 
+def _candidate_short_commit(commit: Any) -> str:
+    if isinstance(commit, str) and re.fullmatch(r"[0-9a-fA-F]{7,64}", commit):
+        return commit[:7].lower()
+    return "unknown"
+
+
+def _expected_version_marker(manifest: dict[str, Any]) -> str:
+    """Mirror `installation.expected_version_marker` for the standalone vendored runtime."""
+    raw_version = manifest.get("workflow_version")
+    version = raw_version.strip() if isinstance(raw_version, str) else ""
+    if not version:
+        return ""
+    source = manifest.get("source")
+    if isinstance(source, dict) and source.get("kind") == "candidate":
+        return f"v{version}+candidate.{_candidate_short_commit(source.get('commit'))}"
+    return f"v{version}"
+
+
 COMPONENT_PATTERN = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 COMPONENT_LIFECYCLES = {
     "data/interim": "interim",
@@ -1417,14 +1435,15 @@ def _check_managed_files(root: Path, findings: list[Finding]) -> None:
     manifest = _load_manifest(root, findings)
     if manifest is None:
         return
-    installed_version = str(manifest.get("workflow_version", ""))
-    version_path = root / ".astack/version"
-    declared_version = (
-        version_path.read_text(encoding="utf-8").strip().lstrip("v")
-        if version_path.exists()
-        else ""
-    )
-    if not declared_version or declared_version != installed_version:
+    expected_marker = _expected_version_marker(manifest)
+    version_path = _safe_managed_path(root, ".astack/version")
+    try:
+        declared_marker = (
+            version_path.read_text(encoding="utf-8").strip() if version_path.is_file() else ""
+        )
+    except (OSError, UnicodeDecodeError):
+        declared_marker = ""
+    if not declared_marker or not expected_marker or declared_marker != expected_marker:
         findings.append(
             _finding(
                 "P1",
@@ -1432,8 +1451,8 @@ def _check_managed_files(root: Path, findings: list[Finding]) -> None:
                 "workflow-version",
                 "Declared and installed workflow versions do not match.",
                 (
-                    f"declared={declared_version or 'missing'}, "
-                    f"installed={installed_version or 'missing'}"
+                    f"declared={declared_marker or 'missing'}, "
+                    f"expected={expected_marker or 'missing'}"
                 ),
             )
         )
@@ -6294,10 +6313,30 @@ def _reproduction_state(root: Path) -> dict[str, Any]:
     sources_path = root / "data/sources.yml"
     lock_path = root / "uv.lock"
     version_path = root / ".astack/version"
+    manifest_path = root / MANIFEST_NAME
     version = None
-    if version_path.exists():
+    if version_path.exists() or version_path.is_symlink() or manifest_path.exists():
+        if not version_path.exists() and not version_path.is_symlink():
+            raise RuntimeError("Declared workflow version file is missing")
         with _open_regular_file(version_path) as handle:
-            version = handle.read().decode("utf-8").strip().lstrip("v")
+            declared_marker = handle.read().decode("utf-8").strip()
+        if not manifest_path.exists() and not manifest_path.is_symlink():
+            raise RuntimeError("Managed workflow manifest is missing")
+        with _open_regular_file(manifest_path) as handle:
+            try:
+                manifest = json.loads(handle.read().decode("utf-8"))
+            except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+                raise RuntimeError("Workflow manifest is invalid") from exc
+        if not isinstance(manifest, dict):
+            raise RuntimeError("Workflow manifest is invalid")
+        expected_marker = _expected_version_marker(manifest)
+        if not expected_marker or declared_marker != expected_marker:
+            raise RuntimeError(
+                "Declared workflow version does not match installed manifest: "
+                f"declared={declared_marker or 'missing'}, "
+                f"expected={expected_marker or 'missing'}"
+            )
+        version = declared_marker.removeprefix("v")
     state: dict[str, Any] = {
         "git_commit": commit.stdout.strip(),
         "sources_manifest_fingerprint": (

@@ -11,6 +11,7 @@ from typing import Any
 
 from .adapters import HARNESSES
 from .components import Component, load_components
+from .installation import candidate_short_commit, expected_version_marker
 from .scaffold import repository_root, workflow_version
 
 
@@ -312,20 +313,79 @@ def doctor(root: Path, harness: str | None = None) -> dict[str, Any]:
             )
     try:
         expected = workflow_version()
-        actual = (
-            workflow_version(root)
-            if maintainer
-            else (root / ".astack/version").read_text().strip().removeprefix("v")
-        )
+        if maintainer:
+            actual = workflow_version(root)
+            version_ok = actual == expected
+            version_detail = f"Installed {actual}, package {expected}"
+        else:
+            manifest = json.loads(
+                _inside(root, ".astack/manifest.json").read_text(encoding="utf-8")
+            )
+            if not isinstance(manifest, dict):
+                raise ValueError("Installation manifest must be a JSON object")
+            raw_base = manifest.get("workflow_version")
+            base_version = raw_base.strip() if isinstance(raw_base, str) else ""
+            source = manifest.get("source")
+            candidate_source = (
+                source if isinstance(source, dict) and source.get("kind") == "candidate" else None
+            )
+            expected_marker = expected_version_marker(base_version, source) if base_version else ""
+            declared_marker = _inside(root, ".astack/version").read_text(encoding="utf-8").strip()
+            version_ok = (
+                bool(base_version)
+                and base_version == expected
+                and declared_marker == expected_marker
+            )
+            version_recovery = "Install or upgrade the generated workflow"
+            if candidate_source is not None:
+                commit = candidate_short_commit(candidate_source.get("commit"))
+                if declared_marker == expected_marker:
+                    version_detail = (
+                        f"Installed {declared_marker.removeprefix('v')} "
+                        f"(candidate {commit}), package {expected}"
+                    )
+                elif base_version == expected and declared_marker == f"v{base_version}":
+                    version_detail = (
+                        f"Installed {declared_marker} "
+                        f"(legacy candidate {commit} marker, expected {expected_marker}), "
+                        f"package {expected}"
+                    )
+                    version_recovery = (
+                        "Re-run `astack install --candidate` (dry-run then --approve-plan) "
+                        "to update the candidate version marker and runtime"
+                    )
+                else:
+                    version_detail = (
+                        f"Installed {declared_marker or 'missing'} "
+                        f"(candidate {commit}, expected {expected_marker or 'missing'}), "
+                        f"package {expected}"
+                    )
+                if (
+                    not version_ok
+                    and version_recovery == "Install or upgrade the generated workflow"
+                ):
+                    version_recovery = (
+                        "Re-run `astack install --candidate` (or upgrade to a published release "
+                        "with `astack run upgrade`)"
+                    )
+            elif declared_marker == expected_marker:
+                version_detail = (
+                    f"Installed {declared_marker.removeprefix('v')}, package {expected}"
+                )
+            else:
+                version_detail = (
+                    f"Installed {declared_marker or 'missing'} "
+                    f"(expected {expected_marker or 'missing'}), package {expected}"
+                )
         _check(
             checks,
             "workflow-version",
-            actual == expected,
+            version_ok,
             "workflow-runtime",
-            "Install or upgrade the generated workflow",
-            f"Installed {actual}, package {expected}",
+            "Install or upgrade the generated workflow" if maintainer else version_recovery,
+            version_detail,
         )
-    except (OSError, KeyError, ValueError):
+    except (OSError, KeyError, ValueError, TypeError):
         _check(
             checks,
             "workflow-version",

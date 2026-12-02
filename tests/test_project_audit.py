@@ -779,3 +779,53 @@ def test_audit_identity_requires_head_and_clean_worktree(tmp_path: Path) -> None
     (target / "README.md").write_text("dirty\n", encoding="utf-8")
     with pytest.raises(RuntimeError, match="clean worktree"):
         project_tool._verify_audit_identity(target.resolve(), head)
+
+
+def test_audit_accepts_candidate_version_marker_and_rejects_tampering(tmp_path: Path) -> None:
+    target = _project(tmp_path)
+    manifest_path = target / ".astack/manifest.json"
+    version_path = target / ".astack/version"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    version = manifest["workflow_version"]
+
+    manifest["source"] = {
+        "kind": "candidate",
+        "commit": "abcdef1" + "0" * 33,
+        "published": False,
+    }
+    version_path.write_text(f"v{version}+candidate.abcdef1\n", encoding="utf-8")
+    manifest["managed_components"]["runtime.version"]["sha256"] = hashlib.sha256(
+        version_path.read_bytes()
+    ).hexdigest()
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    _git_baseline(target)
+
+    clean = project_tool.audit(target, strict=True)
+    assert not any(
+        item["check"] in {"workflow-version", "managed-file"} for item in clean["findings"]
+    )
+
+    # Tampering .astack/version to drop or alter the candidate suffix fails P1 workflow-version
+    # even when the manifest checksum is updated to match.
+    for tampered in (f"v{version}\n", f"v{version}+candidate.1234567\n"):
+        version_path.write_text(tampered, encoding="utf-8")
+        manifest["managed_components"]["runtime.version"]["sha256"] = hashlib.sha256(
+            version_path.read_bytes()
+        ).hexdigest()
+        manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+        result = project_tool.audit(target, strict=True)
+        finding = next(item for item in result["findings"] if item["check"] == "workflow-version")
+        assert finding["priority"] == "P1"
+
+    # A non-candidate manifest also rejects a candidate version marker.
+    manifest["source"] = {"kind": "release", "commit": "abcdef1" + "0" * 33, "published": True}
+    version_path.write_text(f"v{version}+candidate.abcdef1\n", encoding="utf-8")
+    manifest["managed_components"]["runtime.version"]["sha256"] = hashlib.sha256(
+        version_path.read_bytes()
+    ).hexdigest()
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    release_mismatch = project_tool.audit(target, strict=True)
+    finding = next(
+        item for item in release_mismatch["findings"] if item["check"] == "workflow-version"
+    )
+    assert finding["priority"] == "P1"
