@@ -25,6 +25,7 @@ Every output directory is scoped by component name (`<c>`, declared in `[outputs
 1. Populate and verify `data/raw/` in your canonical checkout, then lock it read-only: `chmod -R a-w data/raw`.
 2. In each linked worktree, preview the shared link with `astack run share-raw` and apply it with `astack run share-raw --apply`.
 3. Only `data/raw/` is shared. `data/manual/`, `data/interim/`, `data/processed/`, reports, scratch files, and virtual environments stay local to each worktree.
+4. **Shared raw coverage across worktrees.** When one active worktree adds a raw snapshot to shared `data/raw/` and records it with a matching checksum in its `data/sources.yml`, other active worktrees sharing that `data/raw/` (including the canonical checkout) report those files as a non-blocking P2 note (`raw-source-coverage-other-worktree`, count only) instead of failing `raw-source-coverage`. Files not validly declared in any active worktree sharing `data/raw/` remain a blocking P1, and promoted run records still hash all of `data/raw/`.
 
 **Do not treat temporary worktrees as permanent storage.** If a downstream stage or publication depends on an expensive derived product, freeze that product into a durable project or external location, record its provenance and checksum in `data/sources.yml`, and verify reproduction with the old worktree absent before removing it.
 
