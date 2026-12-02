@@ -21,16 +21,20 @@ from .common import (
     _run,
     _sha256,
     datetime,
+    fnmatch,
     hashlib,
     json,
     os,
     re,
+    review_hide_preview_patterns,
     review_policy,
     review_policy_for_config,
     stat,
     subprocess,
+    sys,
     tempfile,
     tomllib,
+    unicodedata,
 )
 from .dependency_check import dependency_checks
 from .pipeline import _dvc_pipeline, _stage_edges
@@ -774,6 +778,149 @@ def _check_review_config_file(root: Path) -> None:
         pass  # The project policy supports a missing configuration.
 
 
+def _load_hide_previews(root: Path) -> tuple[list[str] | None, str | None]:
+    """Load `[review] hide_previews`, failing closed on any unreadable or invalid config."""
+    config_path = root / ".astack/project.toml"
+    try:
+        if (root / ".astack").is_symlink() or config_path.is_symlink():
+            raise OSError(".astack/project.toml must not use a symlink")
+        _check_review_config_file(root)
+        config = _project_config(root)
+        patterns = review_hide_preview_patterns(config)
+    except (OSError, ValueError) as error:
+        return None, str(error)
+    return patterns, None
+
+
+def _normalize_preview_relative(relative: str) -> str | None:
+    if not relative or "\x00" in relative:
+        return None
+    if relative.startswith(("/", "\\")) or (len(relative) > 1 and relative[1] == ":"):
+        return None
+    raw_parts = relative.replace("\\", "/").split("/")
+    if ".." in raw_parts:
+        return None
+    parts = [part for part in raw_parts if part and part != "."]
+    return "/".join(parts) if parts else None
+
+
+def _is_case_insensitive_volume(root: Path) -> bool:
+    """Detect whether `root` sits on a case-insensitive volume without writing to disk."""
+    probe = root / ".astack"
+    if probe.exists():
+        try:
+            return os.path.samefile(probe, root / ".ASTACK")
+        except OSError:
+            return False
+    return os.name == "nt"
+
+
+def _glob_segments_match(path_parts: list[str], pattern_parts: list[str]) -> bool:
+    """Match POSIX path segments where each `**` independently matches zero or more segments."""
+    width = len(pattern_parts)
+    reachable = [False] * (width + 1)
+    reachable[0] = True
+    for j in range(width):
+        if reachable[j] and pattern_parts[j] == "**":
+            reachable[j + 1] = True
+    for segment in path_parts:
+        nxt = [False] * (width + 1)
+        for j, pat in enumerate(pattern_parts):
+            if not reachable[j]:
+                continue
+            if pat == "**":
+                nxt[j] = True
+                nxt[j + 1] = True
+            elif fnmatch.fnmatchcase(segment, pat):
+                nxt[j + 1] = True
+        for j in range(width):
+            if nxt[j] and pattern_parts[j] == "**":
+                nxt[j + 1] = True
+        reachable = nxt
+    return reachable[width]
+
+
+def _hide_preview_matches(
+    candidate: str,
+    pattern: str,
+    *,
+    case_insensitive: bool = False,
+    normalize_unicode: bool = False,
+) -> bool:
+    """Whether a normalized project-relative path matches one `hide_previews` pattern."""
+    if normalize_unicode:
+        candidate = unicodedata.normalize("NFC", candidate)
+        pattern = unicodedata.normalize("NFC", pattern)
+    if case_insensitive:
+        candidate = candidate.casefold()
+        pattern = pattern.casefold()
+    # Check exact literal paths and folder prefixes before globbing so names with `[...]` match.
+    if candidate == pattern or candidate.startswith(f"{pattern}/"):
+        return True
+    if pattern.endswith(("/*", "/**")):
+        prefix = pattern.removesuffix("/**").removesuffix("/*")
+        if prefix and (candidate == prefix or candidate.startswith(f"{prefix}/")):
+            return True
+    # `pattern/*` hides descendants of a bare folder pattern; `candidate/` lets `dir/*` or `dir/**`
+    # hide a folder output itself so its directory listing is never read.
+    if (
+        fnmatch.fnmatchcase(candidate, pattern)
+        or fnmatch.fnmatchcase(candidate, f"{pattern}/*")
+        or fnmatch.fnmatchcase(f"{candidate}/", pattern)
+    ):
+        return True
+    path_parts = candidate.split("/")
+    pattern_parts = pattern.split("/")
+    if _glob_segments_match(path_parts, pattern_parts) or _glob_segments_match(
+        path_parts, [*pattern_parts, "**"]
+    ):
+        return True
+    return pattern_parts[-1] in {"*", "**"} and _glob_segments_match(path_parts, pattern_parts[:-1])
+
+
+def _is_preview_hidden(
+    root: Path,
+    relative: str,
+    patterns: list[str],
+    *,
+    resolved: Path | None = None,
+) -> bool:
+    """Whether an output path (or its resolved target inside `root`) matches `hide_previews`."""
+    if not patterns:
+        return False
+    candidates: list[str] = []
+    normalized = _normalize_preview_relative(relative)
+    if normalized is not None:
+        candidates.append(normalized)
+    if resolved is None:
+        try:
+            candidate_real = (root / relative).resolve()
+            candidate_real.relative_to(root.resolve())
+        except (OSError, ValueError, RuntimeError):
+            candidate_real = None
+    else:
+        candidate_real = resolved
+    if candidate_real is not None:
+        try:
+            real_rel = candidate_real.relative_to(root.resolve()).as_posix()
+        except ValueError:
+            real_rel = None
+        if real_rel and real_rel != "." and real_rel not in candidates:
+            candidates.append(real_rel)
+    case_insensitive = _is_case_insensitive_volume(root)
+    normalize_unicode = sys.platform == "darwin"
+    return any(
+        _hide_preview_matches(
+            candidate,
+            pattern,
+            case_insensitive=case_insensitive,
+            normalize_unicode=normalize_unicode,
+        )
+        for candidate in candidates
+        for pattern in patterns
+    )
+
+
 def _review_output_status(root: Path) -> dict[str, Any]:
     try:
         _check_review_config_file(root)
@@ -1451,6 +1598,25 @@ def review_page(
         for item in row["items"]
         if item["key"] is not None
     ]
+    outputs = [
+        {
+            "item": str(item["key"]) if item["key"] is not None else None,
+            "path": path,
+            "label": labels.get(path, "unknown"),
+        }
+        for item in row["items"]
+        for path in item["outputs"]
+    ]
+    hide_patterns, hide_previews_problem = _load_hide_previews(root)
+    hidden_outputs = (
+        [
+            path
+            for path in dict.fromkeys(str(output["path"]) for output in outputs)
+            if _is_preview_hidden(root, path, hide_patterns)
+        ]
+        if hide_patterns
+        else []
+    )
     return {
         "unit": unit,
         "kind": row["kind"],
@@ -1522,15 +1688,9 @@ def review_page(
         "code": [
             _code_view(root, relative, since, rendered.get(relative)) for relative in row["files"]
         ],
-        "outputs": [
-            {
-                "item": str(item["key"]) if item["key"] is not None else None,
-                "path": path,
-                "label": labels.get(path, "unknown"),
-            }
-            for item in row["items"]
-            for path in item["outputs"]
-        ],
+        "hidden_outputs": hidden_outputs,
+        "hide_previews_problem": hide_previews_problem,
+        "outputs": outputs,
     }
 
 
@@ -1699,6 +1859,19 @@ def review_sections(page: dict[str, Any]) -> list[dict[str, Any]]:
             sections.append({"type": "text", "text": "Not named in this step's code."})
     if page["outputs"]:
         sections.append(_heading("Outputs"))
+        if page.get("hide_previews_problem"):
+            note(
+                "warn",
+                "Output previews are disabled because [review] hide_previews could not be read "
+                f"from .astack/project.toml: {page['hide_previews_problem']}",
+            )
+        elif page.get("hidden_outputs"):
+            hidden_list = ", ".join(str(path) for path in page["hidden_outputs"])
+            note(
+                "info",
+                f"Preview content is hidden by [review] hide_previews for: {hidden_list}. "
+                "Hidden is not the same as reviewed.",
+            )
         if page["items"]:
             groups: dict[str, list[dict[str, Any]]] = {}
             for output in page["outputs"]:

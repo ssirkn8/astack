@@ -27,6 +27,7 @@ import sys
 import tempfile
 import time
 import tomllib
+import unicodedata
 import zlib
 from bisect import bisect_right
 from collections.abc import Callable
@@ -68,6 +69,7 @@ try:
         RISK_LEVELS,
         project_config,
         project_profile,
+        review_hide_preview_patterns,
         review_policy,
         review_policy_for_config,
         run_project_validation,
@@ -80,6 +82,7 @@ except ImportError:
         RISK_LEVELS,
         project_config,
         project_profile,
+        review_hide_preview_patterns,
         review_policy,
         review_policy_for_config,
         run_project_validation,
@@ -9441,6 +9444,8 @@ def _check_report_link(
     destination: str,
     image: bool,
     evidence: tuple[dict[str, Any], bool, list[dict[str, Any]], Path] | None = None,
+    *,
+    hide_evidence: Any = None,
 ) -> list[dict[str, Any]]:
     cited = _is_cited_value(text)
     kind = "figure" if image else "cited value" if cited else None
@@ -9488,8 +9493,8 @@ def _check_report_link(
         ]
     # Resolve `..` the way a browser does, by the text of the path, before the filesystem
     # follows any symlink.
-    resolved = Path(posixpath.normpath(posixpath.join(report.parent.as_posix(), location)))
-    resolved = resolved.resolve()
+    raw_target = Path(posixpath.normpath(posixpath.join(report.parent.as_posix(), location)))
+    resolved = raw_target.resolve()
     if kind is None:
         if not resolved.exists():
             return [_problem(line, "missing-file", f"Link target does not exist: {location}")]
@@ -9500,6 +9505,10 @@ def _check_report_link(
         return [
             _problem(line, "outside-project", f"The {kind} points outside the project: {location}")
         ]
+    try:
+        raw_relative: str | None = raw_target.relative_to(root.resolve()).as_posix()
+    except ValueError:
+        raw_relative = None
     if not any(relative.startswith(prefix) for prefix in REPORT_EVIDENCE_ROOTS):
         allowed = ", ".join(REPORT_EVIDENCE_ROOTS)
         return [
@@ -9511,6 +9520,18 @@ def _check_report_link(
         ]
     if not resolved.is_file():
         return [_problem(line, "missing-file", f"The {kind} points at a missing file: {relative}")]
+    # In the review notebook's Report tab, never open hidden evidence (including run records).
+    if hide_evidence is not None and hide_evidence(raw_relative or relative, resolved):
+        if evidence is not None:
+            evidence[2].append(
+                _problem(
+                    line,
+                    "hidden-preview",
+                    f"Preview content for {relative} is hidden by [review] hide_previews in "
+                    ".astack/project.toml. Hidden is not the same as reviewed.",
+                )
+            )
+        return []
     problems = _evidence_problems(evidence, line, kind, relative)
     if image or not fragment:
         return problems
@@ -9559,7 +9580,12 @@ def check_report(
 
 
 def _check_report_text(
-    root: Path, report: Path, text: str, output_state: dict[str, Any] | None = None
+    root: Path,
+    report: Path,
+    text: str,
+    output_state: dict[str, Any] | None = None,
+    *,
+    hide_evidence: Any = None,
 ) -> dict[str, Any]:
     """Check one already-read report. A finding from a link or figure names its parsed `item`."""
     relative = report.relative_to(root).as_posix() if report.is_relative_to(root) else str(report)
@@ -9584,7 +9610,14 @@ def _check_report_text(
             cited += kind == "link" and _is_cited_value(label)
             noted = len(notes)
             found = _check_report_link(
-                root, report, line, label, destination, kind == "figure", evidence
+                root,
+                report,
+                line,
+                label,
+                destination,
+                kind == "figure",
+                evidence,
+                hide_evidence=hide_evidence,
             )
             for finding in [*found, *notes[noted:]]:
                 finding["item"] = index
@@ -10394,6 +10427,149 @@ def _check_review_config_file(root: Path) -> None:
         pass  # The project policy supports a missing configuration.
 
 
+def _load_hide_previews(root: Path) -> tuple[list[str] | None, str | None]:
+    """Load `[review] hide_previews`, failing closed on any unreadable or invalid config."""
+    config_path = root / ".astack/project.toml"
+    try:
+        if (root / ".astack").is_symlink() or config_path.is_symlink():
+            raise OSError(".astack/project.toml must not use a symlink")
+        _check_review_config_file(root)
+        config = _project_config(root)
+        patterns = review_hide_preview_patterns(config)
+    except (OSError, ValueError) as error:
+        return None, str(error)
+    return patterns, None
+
+
+def _normalize_preview_relative(relative: str) -> str | None:
+    if not relative or "\x00" in relative:
+        return None
+    if relative.startswith(("/", "\\")) or (len(relative) > 1 and relative[1] == ":"):
+        return None
+    raw_parts = relative.replace("\\", "/").split("/")
+    if ".." in raw_parts:
+        return None
+    parts = [part for part in raw_parts if part and part != "."]
+    return "/".join(parts) if parts else None
+
+
+def _is_case_insensitive_volume(root: Path) -> bool:
+    """Detect whether `root` sits on a case-insensitive volume without writing to disk."""
+    probe = root / ".astack"
+    if probe.exists():
+        try:
+            return os.path.samefile(probe, root / ".ASTACK")
+        except OSError:
+            return False
+    return os.name == "nt"
+
+
+def _glob_segments_match(path_parts: list[str], pattern_parts: list[str]) -> bool:
+    """Match POSIX path segments where each `**` independently matches zero or more segments."""
+    width = len(pattern_parts)
+    reachable = [False] * (width + 1)
+    reachable[0] = True
+    for j in range(width):
+        if reachable[j] and pattern_parts[j] == "**":
+            reachable[j + 1] = True
+    for segment in path_parts:
+        nxt = [False] * (width + 1)
+        for j, pat in enumerate(pattern_parts):
+            if not reachable[j]:
+                continue
+            if pat == "**":
+                nxt[j] = True
+                nxt[j + 1] = True
+            elif fnmatch.fnmatchcase(segment, pat):
+                nxt[j + 1] = True
+        for j in range(width):
+            if nxt[j] and pattern_parts[j] == "**":
+                nxt[j + 1] = True
+        reachable = nxt
+    return reachable[width]
+
+
+def _hide_preview_matches(
+    candidate: str,
+    pattern: str,
+    *,
+    case_insensitive: bool = False,
+    normalize_unicode: bool = False,
+) -> bool:
+    """Whether a normalized project-relative path matches one `hide_previews` pattern."""
+    if normalize_unicode:
+        candidate = unicodedata.normalize("NFC", candidate)
+        pattern = unicodedata.normalize("NFC", pattern)
+    if case_insensitive:
+        candidate = candidate.casefold()
+        pattern = pattern.casefold()
+    # Check exact literal paths and folder prefixes before globbing so names with `[...]` match.
+    if candidate == pattern or candidate.startswith(f"{pattern}/"):
+        return True
+    if pattern.endswith(("/*", "/**")):
+        prefix = pattern.removesuffix("/**").removesuffix("/*")
+        if prefix and (candidate == prefix or candidate.startswith(f"{prefix}/")):
+            return True
+    # `pattern/*` hides descendants of a bare folder pattern; `candidate/` lets `dir/*` or `dir/**`
+    # hide a folder output itself so its directory listing is never read.
+    if (
+        fnmatch.fnmatchcase(candidate, pattern)
+        or fnmatch.fnmatchcase(candidate, f"{pattern}/*")
+        or fnmatch.fnmatchcase(f"{candidate}/", pattern)
+    ):
+        return True
+    path_parts = candidate.split("/")
+    pattern_parts = pattern.split("/")
+    if _glob_segments_match(path_parts, pattern_parts) or _glob_segments_match(
+        path_parts, [*pattern_parts, "**"]
+    ):
+        return True
+    return pattern_parts[-1] in {"*", "**"} and _glob_segments_match(path_parts, pattern_parts[:-1])
+
+
+def _is_preview_hidden(
+    root: Path,
+    relative: str,
+    patterns: list[str],
+    *,
+    resolved: Path | None = None,
+) -> bool:
+    """Whether an output path (or its resolved target inside `root`) matches `hide_previews`."""
+    if not patterns:
+        return False
+    candidates: list[str] = []
+    normalized = _normalize_preview_relative(relative)
+    if normalized is not None:
+        candidates.append(normalized)
+    if resolved is None:
+        try:
+            candidate_real = (root / relative).resolve()
+            candidate_real.relative_to(root.resolve())
+        except (OSError, ValueError, RuntimeError):
+            candidate_real = None
+    else:
+        candidate_real = resolved
+    if candidate_real is not None:
+        try:
+            real_rel = candidate_real.relative_to(root.resolve()).as_posix()
+        except ValueError:
+            real_rel = None
+        if real_rel and real_rel != "." and real_rel not in candidates:
+            candidates.append(real_rel)
+    case_insensitive = _is_case_insensitive_volume(root)
+    normalize_unicode = sys.platform == "darwin"
+    return any(
+        _hide_preview_matches(
+            candidate,
+            pattern,
+            case_insensitive=case_insensitive,
+            normalize_unicode=normalize_unicode,
+        )
+        for candidate in candidates
+        for pattern in patterns
+    )
+
+
 def _review_output_status(root: Path) -> dict[str, Any]:
     try:
         _check_review_config_file(root)
@@ -11071,6 +11247,25 @@ def review_page(
         for item in row["items"]
         if item["key"] is not None
     ]
+    outputs = [
+        {
+            "item": str(item["key"]) if item["key"] is not None else None,
+            "path": path,
+            "label": labels.get(path, "unknown"),
+        }
+        for item in row["items"]
+        for path in item["outputs"]
+    ]
+    hide_patterns, hide_previews_problem = _load_hide_previews(root)
+    hidden_outputs = (
+        [
+            path
+            for path in dict.fromkeys(str(output["path"]) for output in outputs)
+            if _is_preview_hidden(root, path, hide_patterns)
+        ]
+        if hide_patterns
+        else []
+    )
     return {
         "unit": unit,
         "kind": row["kind"],
@@ -11142,15 +11337,9 @@ def review_page(
         "code": [
             _code_view(root, relative, since, rendered.get(relative)) for relative in row["files"]
         ],
-        "outputs": [
-            {
-                "item": str(item["key"]) if item["key"] is not None else None,
-                "path": path,
-                "label": labels.get(path, "unknown"),
-            }
-            for item in row["items"]
-            for path in item["outputs"]
-        ],
+        "hidden_outputs": hidden_outputs,
+        "hide_previews_problem": hide_previews_problem,
+        "outputs": outputs,
     }
 
 
@@ -11319,6 +11508,19 @@ def review_sections(page: dict[str, Any]) -> list[dict[str, Any]]:
             sections.append({"type": "text", "text": "Not named in this step's code."})
     if page["outputs"]:
         sections.append(_heading("Outputs"))
+        if page.get("hide_previews_problem"):
+            note(
+                "warn",
+                "Output previews are disabled because [review] hide_previews could not be read "
+                f"from .astack/project.toml: {page['hide_previews_problem']}",
+            )
+        elif page.get("hidden_outputs"):
+            hidden_list = ", ".join(str(path) for path in page["hidden_outputs"])
+            note(
+                "info",
+                f"Preview content is hidden by [review] hide_previews for: {hidden_list}. "
+                "Hidden is not the same as reviewed.",
+            )
         if page["items"]:
             groups: dict[str, list[dict[str, Any]]] = {}
             for output in page["outputs"]:
@@ -12128,17 +12330,99 @@ def _text_preview(path: Path) -> dict[str, Any]:
     return {"kind": "text", "text": text + ("\n[Cut short]" if cut else "")}
 
 
+def _hidden_preview(relative: str, path: Path) -> dict[str, Any]:
+    """Safe metadata for a hidden output: stat only, never open or list its contents."""
+    try:
+        info = path.stat()
+    except FileNotFoundError:
+        status = "Not produced yet."
+    except OSError as error:
+        status = f"Status unavailable ({type(error).__name__})."
+    else:
+        if stat.S_ISDIR(info.st_mode):
+            status = "Folder (contents not listed)."
+        elif stat.S_ISREG(info.st_mode):
+            status = f"{path.suffix or 'No extension'} file, {info.st_size:,} bytes."
+        else:
+            status = "Special file (not previewed)."
+    text = (
+        f"{relative}: {status}\n"
+        "Preview content is hidden by [review] hide_previews in .astack/project.toml. "
+        "Hidden is not the same as reviewed."
+    )
+    return {"kind": "hidden", "path": relative, "status": status, "text": text}
+
+
+def _folder_preview(root: Path, relative: str, path: Path, patterns: list[str]) -> dict[str, Any]:
+    """List a folder's entries without descending into any hidden subfolder."""
+    base = _normalize_preview_relative(relative)
+    entries: list[str] = []
+    hidden_entries: list[str] = []
+    for current, directories, files in os.walk(path, followlinks=False):
+        directories.sort()
+        files.sort()
+        here = Path(current)
+        kept_dirs: list[str] = []
+        for name in directories:
+            child = here / name
+            sub = child.relative_to(path).as_posix()
+            proj_rel = f"{base}/{sub}" if base else sub
+            if patterns and _is_preview_hidden(root, proj_rel, patterns):
+                hidden_entries.append(proj_rel)
+                entries.append(
+                    f"{sub}/ [hidden by [review] hide_previews; hidden is not the same as reviewed]"
+                )
+            else:
+                kept_dirs.append(name)
+                entries.append(sub)
+        directories[:] = kept_dirs
+        for name in files:
+            child = here / name
+            sub = child.relative_to(path).as_posix()
+            proj_rel = f"{base}/{sub}" if base else sub
+            if patterns and _is_preview_hidden(root, proj_rel, patterns):
+                hidden_entries.append(proj_rel)
+                entries.append(
+                    f"{sub} [hidden by [review] hide_previews; hidden is not the same as reviewed]"
+                )
+            else:
+                entries.append(sub)
+    if not entries:
+        return {"kind": "text", "text": "Empty folder."}
+    entries.sort()
+    lines = entries[:200]
+    if hidden_entries:
+        shown_hidden = ", ".join(hidden_entries[:10])
+        more = " (and more)" if len(hidden_entries) > 10 else ""
+        notice = (
+            f"Preview content is hidden by [review] hide_previews for: {shown_hidden}{more}. "
+            "Hidden is not the same as reviewed."
+        )
+        return {"kind": "text", "text": "\n".join([notice, "", *lines])}
+    return {"kind": "text", "text": "\n".join(lines)}
+
+
 def review_preview(root: Path, relative: str) -> dict[str, Any]:
     """One output, ready to show. Failing to read it says why and never looks like empty data."""
+    patterns, config_problem = _load_hide_previews(root)
+    if config_problem is not None:
+        return {
+            "kind": "problem",
+            "text": (
+                f"Preview disabled for {relative}: could not validate [review] hide_previews "
+                f"in .astack/project.toml ({config_problem})."
+            ),
+        }
     path = _inside_project(root, relative)
     if path is None:
         return {"kind": "problem", "text": f"{relative} points outside the project."}
+    if patterns and _is_preview_hidden(root, relative, patterns, resolved=path):
+        return _hidden_preview(relative, path)
     suffix = path.suffix.lower()
     try:
         mode = path.stat().st_mode
         if stat.S_ISDIR(mode):
-            names = sorted(item.relative_to(path).as_posix() for item in path.rglob("*"))
-            return {"kind": "text", "text": "\n".join(names[:200]) or "Empty folder."}
+            return _folder_preview(root, relative, path, patterns or [])
         if not stat.S_ISREG(mode):
             return {"kind": "problem", "text": "Cannot preview a special file."}
         if suffix in {".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg"}:
@@ -12183,6 +12467,8 @@ def _keep(keep: list[Any] | None, element: Any) -> Any:
 def _draw_preview(mo: Any, root: Path, relative: str, keep: list[Any] | None = None) -> Any:
     shown = review_preview(root, relative)
     kind = shown["kind"]
+    if kind == "hidden":
+        return mo.callout(mo.plain_text(shown["text"]), kind="info")
     if kind == "image":
         return mo.image(src=shown["path"], width=520)
     if kind == "json":
@@ -12208,13 +12494,24 @@ def _draw_preview(mo: Any, root: Path, relative: str, keep: list[Any] | None = N
 def _draw_output(mo: Any, root: Path, output: dict[str, Any], keep: list[Any] | None = None) -> Any:
     """An output and its label. One that is not current says so before it can be judged."""
     label = str(output["label"])
-    title = mo.Html(review_file_title(str(output["path"]), label))
-    preview = _keep(
-        keep,
-        mo.lazy(
-            lambda path=output["path"]: _draw_preview(mo, root, path, keep),
-            show_loading_indicator=True,
-        ),
+    path = str(output["path"])
+    title = mo.Html(review_file_title(path, label))
+    patterns, config_problem = _load_hide_previews(root)
+    hidden_or_disabled = config_problem is not None or bool(
+        patterns and _is_preview_hidden(root, path, patterns)
+    )
+    # Render hidden or config-blocked notices eagerly instead of behind `mo.lazy` or an accordion,
+    # since they only `stat` and must stay visible even in static exports or outdated outputs.
+    preview = (
+        _draw_preview(mo, root, path, keep)
+        if hidden_or_disabled
+        else _keep(
+            keep,
+            mo.lazy(
+                lambda target=path: _draw_preview(mo, root, target, keep),
+                show_loading_indicator=True,
+            ),
+        )
     )
     if label == "current":
         return mo.vstack([title, preview])
@@ -12224,6 +12521,8 @@ def _draw_output(mo: Any, root: Path, output: dict[str, Any], keep: list[Any] | 
         ),
         kind="warn",
     )
+    if hidden_or_disabled:
+        return mo.vstack([title, warning, preview])
     return mo.vstack([title, warning, mo.accordion({"Show this version anyway": preview})])
 
 
@@ -12517,7 +12816,64 @@ def _attach_findings(
 def _claim_verdict(claim: dict[str, Any]) -> str:
     """A claim with a finding names it, so a wrong number can never read as `current`."""
     kinds = [str(item["kind"]).replace("-", " ") for item in [*claim["problems"], *claim["notes"]]]
+    if kinds == ["hidden preview"]:
+        return f"{claim['label']}, hidden preview"
     return ", ".join(dict.fromkeys(kinds)) or str(claim["label"])
+
+
+def _review_report_entries(root: Path, patterns: list[str]) -> tuple[list[Path], list[str]]:
+    """Discover report files under `reports/` without descending into hidden folders."""
+    reports_dir = root / "reports"
+    if not reports_dir.is_dir():
+        return [], []
+    if patterns and _is_preview_hidden(root, "reports", patterns):
+        return [], ["reports"]
+    files: list[Path] = []
+    hidden_folders: list[str] = []
+    for current, directories, names in os.walk(reports_dir, followlinks=False):
+        directories.sort()
+        names.sort()
+        here = Path(current)
+        kept_dirs: list[str] = []
+        for name in directories:
+            if name in {"figures", "tables"}:
+                continue
+            child = here / name
+            rel = child.relative_to(root).as_posix()
+            if patterns and _is_preview_hidden(root, rel, patterns):
+                hidden_folders.append(rel)
+            else:
+                kept_dirs.append(name)
+        directories[:] = kept_dirs
+        for name in names:
+            if name == "README.md" or not name.endswith((".md", ".qmd")):
+                continue
+            child = here / name
+            if child.is_file():
+                files.append(child)
+    return sorted(files), sorted(hidden_folders)
+
+
+def _hidden_report_entry(display: str) -> dict[str, Any]:
+    hidden_note = {
+        "line": 0,
+        "kind": "hidden-preview",
+        "message": (
+            f"Preview content for {display} is hidden by [review] hide_previews in "
+            ".astack/project.toml. Hidden is not the same as reviewed."
+        ),
+    }
+    return {
+        "path": display,
+        "hidden": True,
+        "final": False,
+        "problems": [],
+        "notes": [hidden_note],
+        "claims": [],
+        "loose_problems": [],
+        "loose_notes": [hidden_note],
+        "attention": 0,
+    }
 
 
 def review_reports(root: Path, status: dict[str, Any], labels: dict[str, str]) -> dict[str, Any]:
@@ -12526,6 +12882,20 @@ def review_reports(root: Path, status: dict[str, Any], labels: dict[str, str]) -
 
     if markdown_it is None or yaml is None:
         return {"problem": "Reading reports needs markdown-it-py and PyYAML.", "reports": []}
+    hide_patterns, config_problem = _load_hide_previews(root)
+    if config_problem is not None:
+        return {
+            "problem": (
+                "Report view disabled: could not validate [review] hide_previews in "
+                f".astack/project.toml ({config_problem})."
+            ),
+            "reports": [],
+        }
+    hide_evidence = (
+        (lambda rel, target: _is_preview_hidden(root, rel, hide_patterns, resolved=target))
+        if hide_patterns
+        else None
+    )
     owners = {
         path: str(row["unit"])
         for row in status["units"]
@@ -12536,21 +12906,29 @@ def review_reports(root: Path, status: dict[str, Any], labels: dict[str, str]) -
     _READ_ONLY["on"] = True
     try:
         state = _review_output_status(root)
-        reports = []
-        for path in _report_paths(root, []):
+        report_files, hidden_folders = _review_report_entries(root, hide_patterns or [])
+        reports = [_hidden_report_entry(folder) for folder in hidden_folders]
+        for path in report_files:
             checked: dict[str, Any]
             try:
+                display = path.relative_to(root).as_posix()
+            except ValueError:
+                display = path.as_posix()
+            resolved = path.resolve()
+            if hide_patterns and _is_preview_hidden(
+                root, display, hide_patterns, resolved=resolved
+            ):
+                reports.append(_hidden_report_entry(display))
+                continue
+            try:
                 # One read, so a finding's item always indexes the claims parsed from it.
-                resolved = path.resolve()
                 with TextIOWrapper(_open_regular_file(resolved), encoding="utf-8") as handle:
                     source = handle.read()
-                checked = _check_report_text(root, resolved, source, state)
+                checked = _check_report_text(
+                    root, resolved, source, state, hide_evidence=hide_evidence
+                )
                 claims = _report_claims(root, resolved, source, state, labels, owners)
             except (OSError, UnicodeDecodeError) as error:
-                try:
-                    display = path.relative_to(root).as_posix()
-                except ValueError:
-                    display = path.as_posix()
                 checked = {
                     "path": display,
                     "final": False,
@@ -12572,6 +12950,7 @@ def review_reports(root: Path, status: dict[str, Any], labels: dict[str, str]) -
                     "attention": sum(bool(c["problems"] or c["notes"]) for c in claims),
                 }
             )
+        reports.sort(key=lambda entry: str(entry["path"]))
     finally:
         _READ_ONLY["on"] = previous
     return {"problem": None, "reports": reports}
@@ -12637,6 +13016,13 @@ def _review_report_blocks(
     report: dict[str, Any], claims: list[dict[str, Any]], report_index: int
 ) -> list[dict[str, Any]]:
     import html
+
+    if report.get("hidden"):
+        notice = "\n".join(str(note["message"]) for note in report["loose_notes"])
+        return [
+            {"type": "html", "html": review_file_title(report["path"], "hidden", 3)},
+            {"type": "callout", "kind": "info", "text": notice},
+        ]
 
     state = "final" if report["final"] else "draft"
     blocks: list[dict[str, Any]] = [
