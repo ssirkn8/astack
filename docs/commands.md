@@ -42,11 +42,11 @@ Generated Data Science projects include these `just` targets.
 
 | Target | Purpose |
 | --- | --- |
-| `just check` | Lockfile check, sync, test-split check, ruff format/lint, mypy, and fast non-integration tests. |
+| `just check` | Lockfile check, sync, test-split check, ruff format/lint, ty, and fast non-integration tests. |
 | `just integration` | Validate test split and run tests marked `integration`. |
 | `just test-split` | Prove every test belongs to either fast tests or `integration`, never both or neither. |
 | `just test` | Run the full `pytest` suite. |
-| `just typecheck` | Run `mypy .`. |
+| `just typecheck` | Run `ty check .`. |
 | `just format` | Format and auto-fix lint issues with `ruff`. |
 | `just verify` | Run the declared `[validation] verify` tier (`astack run validate verify`). |
 | `just release` | Run the declared `[validation] release` tier (`astack run validate release`). |

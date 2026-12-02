@@ -104,3 +104,47 @@ def test_validation_session_marks_failed_stage_without_reusing_it(
     assert report["status"] == "failed"
     assert report["reliability"]["failed_stages"] == ["check"]
     assert report["invocation_counts"] == {"check": 1}
+
+
+@pytest.mark.parametrize(
+    ("versions", "expected_present", "expected_absent"),
+    [
+        ({"ty": "ty 1.0.0"}, {"ty": "ty 1.0.0"}, {"mypy"}),
+        ({"mypy": "mypy 1.20.2"}, {"mypy": "mypy 1.20.2"}, {"ty"}),
+        (
+            {"ty": "ty 1.0.0", "mypy": "mypy 1.20.2"},
+            {"ty": "ty 1.0.0", "mypy": "mypy 1.20.2"},
+            set(),
+        ),
+        ({}, {"ty": "unavailable"}, {"mypy"}),
+    ],
+)
+def test_validation_session_records_installed_type_checker(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    versions: dict[str, str],
+    expected_present: dict[str, str],
+    expected_absent: set[str],
+) -> None:
+    monkeypatch.setattr(validation_session, "_git_commit", lambda root: None)
+
+    def fake_tool_version(command: list[str]) -> str:
+        tool = command[3] if command[:3] == ["uv", "run", "--locked"] else command[0]
+        if tool in {"ty", "mypy"}:
+            return versions.get(tool, "unavailable")
+        return f"{tool} 1.0"
+
+    monkeypatch.setattr(validation_session, "_tool_version", fake_tool_version)
+    session = ValidationSession(
+        tmp_path,
+        name="complete",
+        planned_stages=["check"],
+        runner=lambda command, cwd: subprocess.CompletedProcess(command, 0, "", ""),
+    )
+    session.run_command("check", ["just", "check"])
+    report = session.finish()
+
+    for key, value in expected_present.items():
+        assert report["tools"][key] == value
+    for key in expected_absent:
+        assert key not in report["tools"]

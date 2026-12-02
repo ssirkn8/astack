@@ -270,7 +270,9 @@ def main() -> None:
     args = _parser().parse_args()
     if args.command == "upgrade":
         try:
-            from release_upgrade import upgrade_release  # type: ignore[import-not-found]
+            from release_upgrade import (  # type: ignore[import-not-found, ty:import-not-found]
+                upgrade_release,
+            )
         except ImportError:
             from astack.release_upgrade import upgrade_release
 

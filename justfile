@@ -8,7 +8,7 @@ check:
 	uv run --locked python scripts/validate_test_split.py
 	uv run --locked ruff format --check .
 	uv run --locked ruff check .
-	uv run --locked mypy .
+	uv run --locked ty check .
 	uv run --locked pytest -m "not integration" -n logical
 
 integration:
@@ -19,7 +19,7 @@ test-split:
 	uv run --locked python scripts/validate_test_split.py
 
 typecheck:
-	uv run --locked mypy .
+	uv run --locked ty check .
 
 test:
 	uv run --locked pytest

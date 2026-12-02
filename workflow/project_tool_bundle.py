@@ -63,7 +63,7 @@ def _load_validation_session() -> Any:
 ValidationSession = _load_validation_session()
 
 try:
-    from project_policy import (  # type: ignore[import-not-found]
+    from project_policy import (  # type: ignore[import-not-found, ty:import-not-found]
         RELEASE_ENV,
         RISK_LEVELS,
         project_config,
@@ -88,14 +88,14 @@ except ImportError:
     )
 
 try:
-    from diagnostics import (  # type: ignore[import-not-found]
+    from diagnostics import (  # type: ignore[import-not-found, ty:import-not-found]
         load_summary as load_diagnostic_summary,
     )
 except ImportError:
     from astack.diagnostics import load_summary as load_diagnostic_summary
 
 try:
-    from output_contract import (  # type: ignore[import-not-found]
+    from output_contract import (  # type: ignore[import-not-found, ty:import-not-found]
         output_contract_state,
         output_contract_summary,
     )
@@ -103,7 +103,7 @@ except ImportError:
     from astack.output_contract import output_contract_state, output_contract_summary
 
 try:
-    from git_state import (  # type: ignore[import-not-found]
+    from git_state import (  # type: ignore[import-not-found, ty:import-not-found]
         EXTERNAL_ROOT_ENV_PREFIX,
         canonical_checkout,
         data_root,
@@ -127,21 +127,27 @@ except ImportError:
         state_path,
     )
 
-markdown_it: Any
-try:
-    from markdown_it import MarkdownIt as markdown_it_parser
-except ImportError:  # pragma: no cover - report-check reports itself unavailable
-    markdown_it = None
-else:
-    markdown_it = markdown_it_parser
 
-yaml: Any
-try:
-    import yaml as yaml_module
-except ImportError:  # pragma: no cover - reported as an unavailable check
-    yaml = None
-else:
-    yaml = yaml_module
+# Load optional imports through helpers so the concatenated bundle does not narrow module globals
+# to `None | ...` across call sites that already guard unavailability.
+def _load_optional_markdown_it() -> Any:
+    try:
+        from markdown_it import MarkdownIt as markdown_it_parser
+    except ImportError:  # pragma: no cover - report-check reports itself unavailable
+        return None
+    return markdown_it_parser
+
+
+def _load_optional_yaml() -> Any:
+    try:
+        import yaml as yaml_module
+    except ImportError:  # pragma: no cover - reported as an unavailable check
+        return None
+    return yaml_module
+
+
+markdown_it: Any = _load_optional_markdown_it()
+yaml: Any = _load_optional_yaml()
 
 PRIORITY_ORDER = {"P0": 0, "P1": 1, "P2": 2, "P3": 3}
 ALLOWED_SCOPES = {"auto", "workflow", "science", "full", "public-release"}
@@ -4983,7 +4989,10 @@ def _normalize_dvc_section_headers(text: str) -> str:
 def _read_dvc_config_text(text: str, section: str, key: str) -> str | None:
     text = text.removeprefix("\ufeff")
     try:
-        from configobj import ConfigObj, ConfigObjError  # type: ignore[import-not-found]
+        from configobj import (  # type: ignore[import-not-found, ty:import-not-found]
+            ConfigObj,
+            ConfigObjError,
+        )
     except ImportError:
         normalized = _normalize_dvc_section_headers(text)
         parser = configparser.ConfigParser(interpolation=None)
@@ -10661,13 +10670,14 @@ def _code_view(
     lines = text.split("\n")
     if lines and not lines[-1]:
         lines.pop()
-    view["full"] = [
+    full_lines: list[dict[str, Any]] = [
         {"kind": "same", "line": number, "text": line}
         for number, line in enumerate(lines[:REVIEW_DIFF_LINE_LIMIT], 1)
     ]
+    view["full"] = full_lines
     view["truncated"] = len(lines) > REVIEW_DIFF_LINE_LIMIT
     if text and not text.endswith("\n") and not view["truncated"]:
-        view["full"].append({"kind": "note", "line": None, "text": "No newline at end of file"})
+        full_lines.append({"kind": "note", "line": None, "text": "No newline at end of file"})
     if since.get("mode") == "full":
         return view | {"state": "read in full", "note": str(since["why"])}
     if since.get("mode") != "diff":
@@ -11767,7 +11777,7 @@ def _raster_preview(path: Path) -> dict[str, Any]:
 
 def _netcdf_preview(path: Path) -> dict[str, Any]:
     try:
-        import xarray
+        import xarray  # type: ignore[import-not-found, ty:import-not-found]
     except ImportError:
         return _file_facts(path, "Install xarray to preview it.")
     with xarray.open_dataset(path, decode_times=False) as dataset:
@@ -12279,6 +12289,7 @@ def review_reports(root: Path, status: dict[str, Any], labels: dict[str, str]) -
         state = _review_output_status(root)
         reports = []
         for path in _report_paths(root, []):
+            checked: dict[str, Any]
             try:
                 # One read, so a finding's item always indexes the claims parsed from it.
                 resolved = path.resolve()
@@ -12680,7 +12691,9 @@ def main() -> None:
     args = _parser().parse_args()
     if args.command == "upgrade":
         try:
-            from release_upgrade import upgrade_release  # type: ignore[import-not-found]
+            from release_upgrade import (  # type: ignore[import-not-found, ty:import-not-found]
+                upgrade_release,
+            )
         except ImportError:
             from astack.release_upgrade import upgrade_release
 

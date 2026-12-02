@@ -290,13 +290,13 @@ def test_a_masked_raster_excludes_finite_nodata_from_range(
             ]
             return _Arr(rows)
 
-    fake_np = types.ModuleType("numpy")
-    fake_np.nan = float("nan")  # type: ignore[attr-defined]
-    fake_np.ma = _MA  # type: ignore[attr-defined]
+    fake_np: Any = types.ModuleType("numpy")
+    fake_np.nan = float("nan")
+    fake_np.ma = _MA
     # Plain asarray drops the mask, matching real NumPy.
-    fake_np.asarray = lambda values, dtype="float64": _Arr(values.rows, None)  # type: ignore[attr-defined]
-    fake_np.isfinite = lambda arr: _Arr([[v == v for v in row] for row in arr.rows])  # type: ignore[attr-defined]
-    fake_np.nan_to_num = lambda arr, nan=0.0: _Arr(  # type: ignore[attr-defined]
+    fake_np.asarray = lambda values, dtype="float64": _Arr(values.rows, None)
+    fake_np.isfinite = lambda arr: _Arr([[v == v for v in row] for row in arr.rows])
+    fake_np.nan_to_num = lambda arr, nan=0.0: _Arr(
         [[nan if v != v else v for v in row] for row in arr.rows]
     )
     monkeypatch.setitem(sys.modules, "numpy", fake_np)
@@ -384,8 +384,8 @@ def test_netcdf_thumbnail_strides_via_isel_before_loading_values(
         def __exit__(self, *args: Any) -> None:
             return None
 
-    fake_xr = types.ModuleType("xarray")
-    fake_xr.open_dataset = lambda path, decode_times=False: _Dataset()  # type: ignore[attr-defined]
+    fake_xr: Any = types.ModuleType("xarray")
+    fake_xr.open_dataset = lambda path, decode_times=False: _Dataset()
     monkeypatch.setitem(sys.modules, "xarray", fake_xr)
     monkeypatch.setattr(project_tool, "_thumbnail", lambda _values: (b"\x89PNG", "0 to 1"))
     relative = _write(tmp_path, "evidence/grid.nc", "placeholder")

@@ -121,7 +121,7 @@ def _raster_preview(path: Path) -> dict[str, Any]:
 
 def _netcdf_preview(path: Path) -> dict[str, Any]:
     try:
-        import xarray
+        import xarray  # type: ignore[import-not-found, ty:import-not-found]
     except ImportError:
         return _file_facts(path, "Install xarray to preview it.")
     with xarray.open_dataset(path, decode_times=False) as dataset:
@@ -633,6 +633,7 @@ def review_reports(root: Path, status: dict[str, Any], labels: dict[str, str]) -
         state = _review_output_status(root)
         reports = []
         for path in _report_paths(root, []):
+            checked: dict[str, Any]
             try:
                 # One read, so a finding's item always indexes the claims parsed from it.
                 resolved = path.resolve()

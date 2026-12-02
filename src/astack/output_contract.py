@@ -17,7 +17,9 @@ except ImportError:  # Vendored consumers can report the capability as unavailab
 try:
     from .project_policy import project_config_path
 except ImportError:
-    from project_policy import project_config_path  # type: ignore[import-not-found, no-redef]
+    from project_policy import (  # type: ignore[import-not-found, no-redef, ty:import-not-found]
+        project_config_path,
+    )
 
 _REQUIRED = ("data_products", "human_outputs", "validation", "machine_evidence")
 _CONTROL_DIRS = {".astack", ".git", ".venv", ".opencode", ".pi"}

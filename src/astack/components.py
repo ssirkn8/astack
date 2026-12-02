@@ -105,7 +105,7 @@ def _upstream_components(root: Path, lock_path: object, roots: list[str]) -> lis
     Claude Code reads only `.claude/skills`. Codex and Pi read `.agents/skills`. OpenCode reads
     both. License notices are delivered once.
     """
-    if lock_path != "integrations/t3/upstream.lock.json":
+    if not isinstance(lock_path, str) or lock_path != "integrations/t3/upstream.lock.json":
         raise ValueError("Invalid upstream skill lock reference")
     lock: Any = json.loads((root / lock_path).read_text(encoding="utf-8"))
     if not isinstance(lock, dict) or lock.get("schema_version") != 1:

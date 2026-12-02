@@ -16,7 +16,7 @@ import subprocess
 import sys
 import tempfile
 import tomllib
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path, PurePath
 from typing import Any
@@ -24,7 +24,7 @@ from typing import Any
 try:
     from .project_policy import project_config, runtime_directory
 except ImportError:
-    from project_policy import (  # type: ignore[import-not-found, no-redef]
+    from project_policy import (  # type: ignore[import-not-found, no-redef, ty:import-not-found]
         project_config,
         runtime_directory,
     )
@@ -75,7 +75,7 @@ def atomic_json(path: Path, value: dict[str, Any]) -> None:
 
 
 @contextmanager
-def state_lock(cwd: Path, name: str) -> Iterator[None]:
+def state_lock(cwd: Path, name: str) -> Generator[None, None, None]:
     """Serialize writers of one local state file across processes."""
     path = state_path(cwd, f"{name}.lock")
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -456,7 +456,7 @@ def record_validation_diagnostics(cwd: Path, report: dict[str, Any]) -> None:
     try:
         from .diagnostics import append_record, make_record
     except ImportError:
-        from diagnostics import (  # type: ignore[import-not-found, no-redef]
+        from diagnostics import (  # type: ignore[import-not-found, no-redef, ty:import-not-found]
             append_record,
             make_record,
         )

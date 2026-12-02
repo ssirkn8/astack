@@ -13,12 +13,12 @@ dependencies = []
 [dependency-groups]
 dev = [
   "markdown-it-py>=3.0",
-  "mypy>=1.10",
   "pre-commit>=4.0",
   "pytest>=8.0",
   "pytest-xdist>=3.6",
   "pyyaml>=6.0",
   "ruff>=0.8",
+  "ty>=1.0",
   "types-PyYAML>=6.0",
   # capability-dependencies
 ]
@@ -35,9 +35,20 @@ markers = [
   "integration: tests that exercise integration-heavy behavior",
 ]
 
-[tool.mypy]
-python_version = "3.12"
-warn_return_any = true
-warn_unused_configs = true
-check_untyped_defs = true
-exclude = ["^\\.venv/", "^data/", "^notebooks/", "^reports/"]
+[tool.ty.environment]
+python-version = "3.12"
+
+[tool.ty.src]
+exclude = [
+  ".agents",
+  ".astack",
+  ".claude",
+  ".dvc",
+  ".marimo",
+  ".opencode",
+  ".quarto",
+  ".venv",
+  "data",
+  "notebooks",
+  "reports",
+]

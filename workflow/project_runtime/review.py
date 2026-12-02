@@ -1298,13 +1298,14 @@ def _code_view(
     lines = text.split("\n")
     if lines and not lines[-1]:
         lines.pop()
-    view["full"] = [
+    full_lines: list[dict[str, Any]] = [
         {"kind": "same", "line": number, "text": line}
         for number, line in enumerate(lines[:REVIEW_DIFF_LINE_LIMIT], 1)
     ]
+    view["full"] = full_lines
     view["truncated"] = len(lines) > REVIEW_DIFF_LINE_LIMIT
     if text and not text.endswith("\n") and not view["truncated"]:
-        view["full"].append({"kind": "note", "line": None, "text": "No newline at end of file"})
+        full_lines.append({"kind": "note", "line": None, "text": "No newline at end of file"})
     if since.get("mode") == "full":
         return view | {"state": "read in full", "note": str(since["why"])}
     if since.get("mode") != "diff":

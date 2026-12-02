@@ -333,8 +333,16 @@ class ValidationSession:
             "just": _tool_version(["just", "--version"]),
             "pytest": _tool_version(["uv", "run", "--locked", "pytest", "--version"]),
             "ruff": _tool_version(["uv", "run", "--locked", "ruff", "--version"]),
-            "mypy": _tool_version(["uv", "run", "--locked", "mypy", "--version"]),
         }
+        # New projects use ty. Upgraded projects may still keep mypy in their own pyproject.toml.
+        ty_version = _tool_version(["uv", "run", "--locked", "ty", "--version"])
+        mypy_version = _tool_version(["uv", "run", "--locked", "mypy", "--version"])
+        if ty_version != "unavailable":
+            tools["ty"] = ty_version
+        if mypy_version != "unavailable":
+            tools["mypy"] = mypy_version
+        if "ty" not in tools and "mypy" not in tools:
+            tools["ty"] = "unavailable"
         optional_tools = {
             "dvc": ["uv", "run", "--locked", "dvc", "--version"],
             "quarto": ["quarto", "--version"],
@@ -409,7 +417,7 @@ class ValidationSession:
         # Reuse this run's evidence, never start a diagnostic benchmark or network probe.
         try:
             if (self.root / ".astack" / "git_state.py").is_file():
-                from git_state import (  # type: ignore[import-not-found]
+                from git_state import (  # type: ignore[import-not-found, ty:import-not-found]
                     record_validation_diagnostics,
                 )
             else:
