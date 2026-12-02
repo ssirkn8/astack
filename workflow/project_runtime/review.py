@@ -571,7 +571,8 @@ def _since_review(root: Path, row: dict[str, Any], commands: list[str]) -> dict[
     )
     if ancestor.returncode != 0:
         return full(
-            f"git could not verify the reviewed commit {commit[:12]} is in this branch's history"
+            f"git could not verify the reviewed commit {commit[:12]} is in this branch's history "
+            "(for example after a squash or rebase merge)"
         )
     kept = sorted(set(row["files"]) & {str(item) for item in old_files})
     symlinked = "some of its files are symlinks, and git diffs the link, not the code it points to"

@@ -56,6 +56,7 @@ from .reproduction import (
     _dvc_pipeline_outputs,
     _dvc_reproduction_targets,
     _ensure_dvc_cache,
+    _non_ancestor_run_record,
     _random_seed,
     _reproduction_command,
     _reproduction_config,
@@ -1031,10 +1032,11 @@ def _check_project_state(
         )
     expected_outputs = None if output_errors else declared_outputs
     record_paths = run_records if require_durable_evidence else routine_records + run_records
-    if any(
+    has_valid = any(
         _valid_run_record(root, path, config, expected_outputs=expected_outputs)
         for path in record_paths
-    ) and not any(
+    )
+    if has_valid and not any(
         _verified_run_record(root, path, config, expected_outputs=expected_outputs)
         for path in record_paths
     ):
@@ -1050,26 +1052,40 @@ def _check_project_state(
                 "run `just reproduce --promote` again after committing the reference record",
             )
         )
-    if not any(
-        _valid_run_record(root, path, config, expected_outputs=expected_outputs)
-        for path in record_paths
-    ):
+    if not has_valid:
+        base_message = (
+            "Material analysis has no valid durable run record for the current committed state."
+            if require_durable_evidence
+            else "Material analysis has no valid run record for the current committed state."
+        )
+        non_ancestor = _non_ancestor_run_record(
+            root, record_paths, config, expected_outputs=expected_outputs
+        )
+        if non_ancestor is not None:
+            stale_path, stale_record = non_ancestor
+            short_commit = str(stale_record["git_commit"])[:12]
+            message = (
+                f"{base_message} Saved record commit {short_commit} is not in HEAD's history "
+                "(for example after a squash or rebase merge, which replaces branch commits). "
+                "Use regular merge commits to keep branch run records valid on an unchanged base. "
+                "To refresh now, run `just reproduce --promote`, commit the record, then run "
+                "`just reproduce --promote --verify` and commit the verified record."
+            )
+            evidence = stale_path.relative_to(root).as_posix()
+        else:
+            message = base_message
+            evidence = (
+                "evidence/<component>/runs/"
+                if require_durable_evidence
+                else ".cache/runs/ or evidence/"
+            )
         findings.append(
             _finding(
                 "P1",
                 "reproducibility",
                 "run-provenance",
-                (
-                    "Material analysis has no valid durable run record for the current committed "
-                    "state."
-                    if require_durable_evidence
-                    else (
-                        "Material analysis has no valid run record for the current committed state."
-                    )
-                ),
-                "evidence/<component>/runs/"
-                if require_durable_evidence
-                else ".cache/runs/ or evidence/",
+                message,
+                evidence,
             )
         )
     acquisition = config.get("acquisition")
