@@ -55,6 +55,23 @@ def _json(value: Any) -> bytes:
     return (json.dumps(value, indent=2, sort_keys=True) + "\n").encode()
 
 
+def candidate_short_commit(commit: Any) -> str:
+    """Derive a deterministic short commit token for candidate version markers."""
+    if isinstance(commit, str) and re.fullmatch(r"[0-9a-fA-F]{7,64}", commit):
+        return commit[:7].lower()
+    return "unknown"
+
+
+def expected_version_marker(version: str, source: Any = None) -> str:
+    """Return the exact `.astack/version` line (without newline) for a version and source."""
+    clean = version.strip()
+    if not clean:
+        return ""
+    if isinstance(source, dict) and source.get("kind") == "candidate":
+        return f"v{clean}+candidate.{candidate_short_commit(source.get('commit'))}"
+    return f"v{clean}"
+
+
 def _source_commit(root: Path) -> str | None:
     # A checkout's actual HEAD takes precedence over unrelated installed package metadata.
     if (root / ".git").exists():
@@ -74,10 +91,7 @@ def _source_commit(root: Path) -> str | None:
     return None
 
 
-def _source_identity(root: Path, release: str | None, candidate: bool) -> dict[str, Any]:
-    if bool(release) == bool(candidate):
-        raise ValueError("Choose one published release or explicit candidate mode")
-    commit = _source_commit(root)
+def _source_is_dirty(root: Path) -> bool:
     git_root = subprocess.run(
         ["git", "rev-parse", "--show-toplevel"],
         cwd=root,
@@ -85,18 +99,29 @@ def _source_identity(root: Path, release: str | None, candidate: bool) -> dict[s
         text=True,
         check=False,
     )
-    if git_root.returncode == 0 and Path(git_root.stdout.strip()).resolve() == root.resolve():
-        dirty = subprocess.run(
+    if git_root.returncode != 0 or Path(git_root.stdout.strip()).resolve() != root.resolve():
+        return False
+    return bool(
+        subprocess.run(
             ["git", "status", "--porcelain", "--untracked-files=normal"],
             cwd=root,
             capture_output=True,
             text=True,
             check=True,
         ).stdout
-        if dirty and not candidate:
-            raise ValueError("Published-release installation refuses modified source checkout")
+    )
+
+
+def _source_identity(root: Path, release: str | None, candidate: bool) -> dict[str, Any]:
+    if bool(release) == bool(candidate):
+        raise ValueError("Choose one published release or explicit candidate mode")
+    commit = _source_commit(root)
+    dirty = _source_is_dirty(root)
+    if dirty and not candidate:
+        raise ValueError("Published-release installation refuses modified source checkout")
     if candidate:
-        return {"kind": "candidate", "commit": commit, "published": False}
+        # Uncommitted source edits must not be attributed to the unchanged HEAD SHA.
+        return {"kind": "candidate", "commit": None if dirty else commit, "published": False}
     resolved = resolve_release(str(release))
     if workflow_version(root) != resolved["tag"].removeprefix("v") or commit != resolved["commit"]:
         raise ValueError("Run the installer from the exact published commit: " + resolved["commit"])
@@ -293,7 +318,11 @@ def _plan(
     )
     if not agents.exists():
         desired["AGENTS.md"] = guidance
-    desired[".astack/version"] = ("v" + workflow_version(root) + "\n").encode()
+    # Keep manifest.workflow_version as the base release semver for downgrade checks while
+    # marking candidate installs in .astack/version.
+    desired[".astack/version"] = (
+        expected_version_marker(workflow_version(root), source) + "\n"
+    ).encode()
     inventory["runtime.version"] = {
         "path": ".astack/version",
         "sha256": _hash(desired[".astack/version"]),

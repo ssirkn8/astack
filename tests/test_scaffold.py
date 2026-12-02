@@ -467,7 +467,10 @@ def test_installed_wheel_scaffolds_and_upgrades_with_packaged_assets(tmp_path: P
         check=True,
         capture_output=True,
     )
-    assert (generated / ".astack/version").read_text() == f"v{scaffold.workflow_version()}\n"
+    assert (generated / ".astack/version").read_text() == (
+        installation.expected_version_marker(scaffold.workflow_version(), plan["source"]) + "\n"
+    )
+    assert _manifest(generated)["workflow_version"] == scaffold.workflow_version()
     assert all(path.read_bytes() == content for path, content in owned.items())
     validation = subprocess.run(
         [str(python), "-S", ".astack/workflow.py", "validate", "check"],
@@ -527,8 +530,8 @@ def test_generated_project_is_already_what_install_would_write(tmp_path: Path) -
     assert plan["profile"] == "data-science"
     assert not plan["conflicts"]
     changed = {a["path"] for a in plan["actions"] if a["action"] != "unchanged"}
-    # Only the recorded source changes, from `generated` to this candidate.
-    assert changed == {installation.MANIFEST}
+    # Only the recorded source and candidate version marker change, from `generated` to candidate.
+    assert changed == {".astack/version", installation.MANIFEST}
 
 
 def test_install_upgrades_a_generated_project_and_keeps_owner_files(tmp_path: Path) -> None:

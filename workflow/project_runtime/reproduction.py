@@ -10,6 +10,7 @@ from .common import (
     DVC_PIPELINE_FIELDS,
     ENVIRONMENT_PROBE,
     MACHINE_OUTPUT_SUFFIXES,
+    MANIFEST_NAME,
     RANDOM_SEED_ENV,
     REPRODUCTION_ENGINES,
     RUN_RECORD_SCHEMA_VERSION,
@@ -23,6 +24,7 @@ from .common import (
     _cached_sha256,
     _clone_or_copy,
     _copy_exclusive,
+    _expected_version_marker,
     _load_digest_cache,
     _open_regular_file,
     _run,
@@ -244,10 +246,30 @@ def _reproduction_state(root: Path) -> dict[str, Any]:
     sources_path = root / "data/sources.yml"
     lock_path = root / "uv.lock"
     version_path = root / ".astack/version"
+    manifest_path = root / MANIFEST_NAME
     version = None
-    if version_path.exists():
+    if version_path.exists() or version_path.is_symlink() or manifest_path.exists():
+        if not version_path.exists() and not version_path.is_symlink():
+            raise RuntimeError("Declared workflow version file is missing")
         with _open_regular_file(version_path) as handle:
-            version = handle.read().decode("utf-8").strip().lstrip("v")
+            declared_marker = handle.read().decode("utf-8").strip()
+        if not manifest_path.exists() and not manifest_path.is_symlink():
+            raise RuntimeError("Managed workflow manifest is missing")
+        with _open_regular_file(manifest_path) as handle:
+            try:
+                manifest = json.loads(handle.read().decode("utf-8"))
+            except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+                raise RuntimeError("Workflow manifest is invalid") from exc
+        if not isinstance(manifest, dict):
+            raise RuntimeError("Workflow manifest is invalid")
+        expected_marker = _expected_version_marker(manifest)
+        if not expected_marker or declared_marker != expected_marker:
+            raise RuntimeError(
+                "Declared workflow version does not match installed manifest: "
+                f"declared={declared_marker or 'missing'}, "
+                f"expected={expected_marker or 'missing'}"
+            )
+        version = declared_marker.removeprefix("v")
     state: dict[str, Any] = {
         "git_commit": commit.stdout.strip(),
         "sources_manifest_fingerprint": (

@@ -218,3 +218,90 @@ def test_probe_binary_handles_non_utf8_version_output(tmp_path) -> None:
         sys.executable,
         ["-c", "import sys; sys.stdout.buffer.write(b'\\xff\\xfe version\\n')"],
     ) == (True, True)
+
+
+def _apply_candidate_marker(root: Path, commit: str | None) -> tuple[str, str]:
+    import hashlib
+
+    from astack import installation
+
+    manifest_path = root / ".astack/manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    version = manifest["workflow_version"]
+    manifest["source"] = {"kind": "candidate", "commit": commit, "published": False}
+    marker = installation.expected_version_marker(version, manifest["source"])
+    version_path = root / ".astack/version"
+    version_path.write_text(marker + "\n", encoding="utf-8")
+    manifest["managed_components"]["runtime.version"]["sha256"] = hashlib.sha256(
+        version_path.read_bytes()
+    ).hexdigest()
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    return version, marker
+
+
+def test_doctor_passes_and_surfaces_candidate_status(tmp_path, monkeypatch):
+    root = _generated(tmp_path)
+    version, marker = _apply_candidate_marker(root, "abcdef1" + "0" * 33)
+    monkeypatch.setattr(environment.shutil, "which", lambda name: f"/mock/{name}")
+    monkeypatch.setattr(
+        environment.subprocess,
+        "run",
+        lambda command, **kwargs: subprocess.CompletedProcess(command, 0, "mock version", ""),
+    )
+
+    report = environment.doctor(root, "opencode")
+
+    assert report["status"] == "READY"
+    checks = {item["id"]: item for item in report["checks"]}
+    assert checks["workflow-version"]["status"] == "READY"
+    assert marker.removeprefix("v") in checks["workflow-version"]["summary"]
+    assert "(candidate abcdef1)" in checks["workflow-version"]["summary"]
+    assert f"package {version}" in checks["workflow-version"]["summary"]
+
+
+@pytest.mark.parametrize(
+    ("candidate", "tampered_marker", "manifest_version"),
+    [
+        (True, "v{version}", None),
+        (True, "v{version}+candidate.0000000", None),
+        (True, "{version}+candidate.abcdef1", None),
+        (True, "v0.0.1+candidate.abcdef1", "0.0.1"),
+        (False, "v{version}+candidate.abcdef1", None),
+    ],
+)
+def test_doctor_blocks_mismatched_or_tampered_version_markers(
+    tmp_path, monkeypatch, candidate, tampered_marker, manifest_version
+):
+    import hashlib
+
+    root = _generated(tmp_path)
+    if candidate:
+        version, _ = _apply_candidate_marker(root, "abcdef1" + "0" * 33)
+    else:
+        version = json.loads((root / ".astack/manifest.json").read_text())["workflow_version"]
+    manifest_path = root / ".astack/manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if manifest_version is not None:
+        manifest["workflow_version"] = manifest_version
+    version_path = root / ".astack/version"
+    version_path.write_text(tampered_marker.format(version=version) + "\n", encoding="utf-8")
+    manifest["managed_components"]["runtime.version"]["sha256"] = hashlib.sha256(
+        version_path.read_bytes()
+    ).hexdigest()
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    monkeypatch.setattr(environment.shutil, "which", lambda name: f"/mock/{name}")
+    monkeypatch.setattr(
+        environment.subprocess,
+        "run",
+        lambda command, **kwargs: subprocess.CompletedProcess(command, 0, "mock version", ""),
+    )
+
+    report = environment.doctor(root, "opencode")
+
+    assert report["status"] == "BLOCKED"
+    checks = {item["id"]: item for item in report["checks"]}
+    assert checks["workflow-version"]["status"] == "BLOCKED"
+    if candidate and tampered_marker == "v{version}" and manifest_version is None:
+        assert "legacy candidate abcdef1 marker" in checks["workflow-version"]["summary"]
+        assert "astack install --candidate" in checks["workflow-version"]["recovery"]

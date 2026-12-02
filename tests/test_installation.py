@@ -609,3 +609,170 @@ def test_recovery_accepts_a_journal_written_before_a_component_was_retired(
 def test_retired_paths_name_no_current_component() -> None:
     current = set(install._payload(install.repository_root())[0])
     assert not install.RETIRED_MANAGED_PATHS & current
+
+
+def test_expected_version_marker_for_candidate_release_and_generated() -> None:
+    assert install.candidate_short_commit("ABCDEF1234567890" + "0" * 24) == "abcdef1"
+    assert install.candidate_short_commit("a" * 64) == "aaaaaaa"
+    assert install.candidate_short_commit(None) == "unknown"
+    assert install.candidate_short_commit("unknown") == "unknown"
+    assert install.candidate_short_commit("not-a-sha") == "unknown"
+    assert (
+        install.expected_version_marker(
+            "0.3.0", {"kind": "candidate", "commit": "1234567" + "a" * 33}
+        )
+        == "v0.3.0+candidate.1234567"
+    )
+    assert (
+        install.expected_version_marker("0.3.0", {"kind": "candidate", "commit": None})
+        == "v0.3.0+candidate.unknown"
+    )
+    assert (
+        install.expected_version_marker("0.3.0", {"kind": "release", "commit": "a" * 40})
+        == "v0.3.0"
+    )
+    assert (
+        install.expected_version_marker("0.3.0", {"kind": "generated", "commit": "a" * 40})
+        == "v0.3.0"
+    )
+    assert install.expected_version_marker("", {"kind": "candidate", "commit": "a" * 40}) == ""
+
+
+def test_candidate_and_release_installs_write_distinct_version_markers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    commit = "abcdef1" + "0" * 33
+    version = install.workflow_version()
+
+    candidate_root = _repo(tmp_path / "candidate")
+    monkeypatch.setattr(install, "_source_commit", lambda _root: commit)
+    monkeypatch.setattr(install, "_source_is_dirty", lambda _root: False)
+    plan = install.install_project(candidate_root, candidate=True, commands=_checks())
+    assert not plan["conflicts"]
+    install.install_project(
+        candidate_root,
+        candidate=True,
+        commands=_checks(),
+        apply=True,
+        approve_plan=plan["plan_digest"],
+    )
+    assert (candidate_root / ".astack/version").read_text() == f"v{version}+candidate.abcdef1\n"
+    candidate_manifest = json.loads((candidate_root / install.MANIFEST).read_text())
+    assert candidate_manifest["workflow_version"] == version
+    assert candidate_manifest["source"]["kind"] == "candidate"
+    assert candidate_manifest["source"]["commit"] == commit
+
+    unknown_root = _repo(tmp_path / "unknown")
+    monkeypatch.setattr(install, "_source_commit", lambda _root: None)
+    unknown_plan = install.install_project(unknown_root, candidate=True, commands=_checks())
+    install.install_project(
+        unknown_root,
+        candidate=True,
+        commands=_checks(),
+        apply=True,
+        approve_plan=unknown_plan["plan_digest"],
+    )
+    assert (unknown_root / ".astack/version").read_text() == f"v{version}+candidate.unknown\n"
+
+    release_root = _repo(tmp_path / "release")
+    release_tag = f"v{version}"
+    monkeypatch.setattr(
+        install,
+        "_source_identity",
+        lambda _root, rel, cand: {
+            "kind": "release",
+            "tag": rel,
+            "commit": commit,
+            "release_id": "42",
+            "published": True,
+        },
+    )
+    release_plan = install.install_project(release_root, release=release_tag, commands=_checks())
+    install.install_project(
+        release_root,
+        release=release_tag,
+        commands=_checks(),
+        apply=True,
+        approve_plan=release_plan["plan_digest"],
+    )
+    assert (release_root / ".astack/version").read_text() == f"v{version}\n"
+    release_manifest = json.loads((release_root / install.MANIFEST).read_text())
+    assert release_manifest["workflow_version"] == version
+    assert release_manifest["source"]["kind"] == "release"
+
+
+def test_dirty_candidate_checkout_falls_back_to_unknown_commit(tmp_path: Path) -> None:
+    source_repo = _repo(tmp_path / "source")
+    head = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=source_repo, check=True, capture_output=True, text=True
+    ).stdout.strip()
+    clean_identity = install._source_identity(source_repo, None, True)
+    assert clean_identity == {"kind": "candidate", "commit": head, "published": False}
+    assert (
+        install.expected_version_marker("0.3.0", clean_identity)
+        == f"v0.3.0+candidate.{head[:7].lower()}"
+    )
+
+    (source_repo / "README.md").write_text("uncommitted edit\n", encoding="utf-8")
+    dirty_identity = install._source_identity(source_repo, None, True)
+    assert dirty_identity == {"kind": "candidate", "commit": None, "published": False}
+    assert install.expected_version_marker("0.3.0", dirty_identity) == "v0.3.0+candidate.unknown"
+
+
+@pytest.mark.integration
+def test_candidate_install_upgrades_policy_change_and_downgrade_protection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _repo(tmp_path)
+    version = install.workflow_version()
+    commit_a = "1111111" + "a" * 33
+    commit_b = "2222222" + "b" * 33
+
+    monkeypatch.setattr(install, "_source_commit", lambda _root: commit_a)
+    monkeypatch.setattr(install, "_source_is_dirty", lambda _root: False)
+    plan_a = install.install_project(root, candidate=True, commands=_checks())
+    install.install_project(
+        root, candidate=True, commands=_checks(), apply=True, approve_plan=plan_a["plan_digest"]
+    )
+    _commit(root)
+    assert (root / ".astack/version").read_text() == f"v{version}+candidate.1111111\n"
+
+    # Upgrading to a later candidate commit updates the version marker cleanly.
+    monkeypatch.setattr(install, "_source_commit", lambda _root: commit_b)
+    plan_b = install.install_project(root, candidate=True)
+    assert not plan_b["conflicts"]
+    assert {a["path"] for a in plan_b["actions"] if a["action"] == "update"} == {
+        ".astack/version",
+        install.MANIFEST,
+    }
+    install.install_project(root, candidate=True, apply=True, approve_plan=plan_b["plan_digest"])
+    _commit(root)
+    assert (root / ".astack/version").read_text() == f"v{version}+candidate.2222222\n"
+
+    # Policy transitions work on candidate installs without disturbing .astack/version.
+    policy_plan = install.transition_project_policy(
+        root,
+        profile="data-science",
+        capabilities=["scientific-review", "scientific-validation"],
+        candidate=True,
+    )
+    assert not policy_plan["conflicts"], policy_plan["conflicts"]
+    install.transition_project_policy(
+        root,
+        profile="data-science",
+        capabilities=["scientific-review", "scientific-validation"],
+        candidate=True,
+        apply=True,
+        approve_plan=policy_plan["plan_digest"],
+    )
+    _commit(root)
+    assert (root / ".astack/version").read_text() == f"v{version}+candidate.2222222\n"
+
+    # Downgrade protection still blocks installing an older version over a newer candidate.
+    manifest_path = root / install.MANIFEST
+    record = json.loads(manifest_path.read_text())
+    record["workflow_version"] = "99.0.0"
+    manifest_path.write_text(json.dumps(record))
+    _commit(root)
+    downgrade_plan = install.install_project(root, candidate=True)
+    assert any("newer astack" in conflict for conflict in downgrade_plan["conflicts"])

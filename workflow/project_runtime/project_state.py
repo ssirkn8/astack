@@ -19,6 +19,7 @@ from .common import (
     ValidationSession,
     _ensure_audit_reports_ignored,
     _ensure_cache_ignored,
+    _expected_version_marker,
     _finding,
     _is_sensitive_filename,
     _load_digest_cache,
@@ -188,14 +189,15 @@ def _check_managed_files(root: Path, findings: list[Finding]) -> None:
     manifest = _load_manifest(root, findings)
     if manifest is None:
         return
-    installed_version = str(manifest.get("workflow_version", ""))
-    version_path = root / ".astack/version"
-    declared_version = (
-        version_path.read_text(encoding="utf-8").strip().lstrip("v")
-        if version_path.exists()
-        else ""
-    )
-    if not declared_version or declared_version != installed_version:
+    expected_marker = _expected_version_marker(manifest)
+    version_path = _safe_managed_path(root, ".astack/version")
+    try:
+        declared_marker = (
+            version_path.read_text(encoding="utf-8").strip() if version_path.is_file() else ""
+        )
+    except (OSError, UnicodeDecodeError):
+        declared_marker = ""
+    if not declared_marker or not expected_marker or declared_marker != expected_marker:
         findings.append(
             _finding(
                 "P1",
@@ -203,8 +205,8 @@ def _check_managed_files(root: Path, findings: list[Finding]) -> None:
                 "workflow-version",
                 "Declared and installed workflow versions do not match.",
                 (
-                    f"declared={declared_version or 'missing'}, "
-                    f"installed={installed_version or 'missing'}"
+                    f"declared={declared_marker or 'missing'}, "
+                    f"expected={expected_marker or 'missing'}"
                 ),
             )
         )

@@ -1267,6 +1267,24 @@ def _safe_managed_path(root: Path, relative: str) -> Path:
     return candidate
 
 
+def _candidate_short_commit(commit: Any) -> str:
+    if isinstance(commit, str) and re.fullmatch(r"[0-9a-fA-F]{7,64}", commit):
+        return commit[:7].lower()
+    return "unknown"
+
+
+def _expected_version_marker(manifest: dict[str, Any]) -> str:
+    """Mirror `installation.expected_version_marker` for the standalone vendored runtime."""
+    raw_version = manifest.get("workflow_version")
+    version = raw_version.strip() if isinstance(raw_version, str) else ""
+    if not version:
+        return ""
+    source = manifest.get("source")
+    if isinstance(source, dict) and source.get("kind") == "candidate":
+        return f"v{version}+candidate.{_candidate_short_commit(source.get('commit'))}"
+    return f"v{version}"
+
+
 COMPONENT_PATTERN = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 COMPONENT_LIFECYCLES = {
     "data/interim": "interim",
