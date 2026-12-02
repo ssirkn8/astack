@@ -147,6 +147,8 @@ ci-check:
 
 Both `ship-ready` and `ci-check` must stay plain single-command recipes (shebangs, extra commands, commented steps, or `|| true` are rejected by the audit). If every source in your project is available in CI, remove `[ci]` from `.astack/project.toml` and run `just ship-ready` in `.github/workflows/checks.yml`.
 
+When GitHub Actions workflow files exist under `.github/workflows/`, at least one `pull_request`, `pull_request_target`, or `push` workflow must contain an active exact `run: just ship-ready` (or `run: just ci-check` in local-only mode) step (no `if` condition and no `continue-on-error` other than `false` on the job or step). Additional workflows that do not run a validation command (such as a PR-title check) are allowed alongside it, while unparseable workflow YAML still fails the audit.
+
 ### Migrating an existing Data Science project
 
 Upgrades never overwrite project-owned files (`.astack/project.toml`, `.github/workflows/checks.yml`, `justfile`, or `data/README.md`). To switch an existing Data Science project from `just ship-ready` to limited CI:
