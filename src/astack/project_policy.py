@@ -23,6 +23,40 @@ def project_config_path(root: Path) -> Path:
     return root / ".astack/project.toml"
 
 
+def review_hide_preview_patterns(config: dict[str, Any]) -> list[str]:
+    """Validate and normalize `[review] hide_previews` patterns from a project config mapping."""
+    declaration = config.get("review")
+    if declaration is None:
+        return []
+    if not isinstance(declaration, dict):
+        raise ValueError("review must be a table")
+    raw = declaration.get("hide_previews")
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        raise ValueError("review.hide_previews must be a list of project-relative path patterns")
+    normalized: list[str] = []
+    for item in raw:
+        if not isinstance(item, str) or not item.strip() or "\x00" in item:
+            raise ValueError(
+                "review.hide_previews must contain non-empty project-relative path patterns"
+            )
+        if item.startswith(("/", "\\")) or (len(item) > 1 and item[1] == ":"):
+            raise ValueError(f"review.hide_previews pattern must be project-relative: {item!r}")
+        raw_parts = item.replace("\\", "/").split("/")
+        if ".." in raw_parts:
+            raise ValueError(
+                f"review.hide_previews pattern must not contain path traversal: {item!r}"
+            )
+        parts = [part for part in raw_parts if part and part != "."]
+        if not parts:
+            raise ValueError(
+                f"review.hide_previews pattern must name a project-relative path: {item!r}"
+            )
+        normalized.append("/".join(parts))
+    return normalized
+
+
 def validate_project_config(config: dict[str, Any]) -> dict[str, Any]:
     """Validate a parsed `.astack/project.toml` mapping."""
     profile = config.get("profile", "general")
@@ -40,6 +74,8 @@ def validate_project_config(config: dict[str, Any]) -> dict[str, Any]:
         type(config["schema_version"]) is not int or config["schema_version"] != 1
     ):
         raise ValueError("Unsupported project policy schema_version")
+    if "review" in config:
+        review_hide_preview_patterns(config)
     return config
 
 

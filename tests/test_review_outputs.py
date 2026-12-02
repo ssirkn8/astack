@@ -632,3 +632,469 @@ def test_facts_draw_as_static_html_without_table_chrome(tmp_path: Path) -> None:
     block = {"type": "table", "rows": [{"a": "<b>x</b>"}]}
     shown = project_tool.review_draw(mo, block, {}, tmp_path).text
     assert "marimo-table" not in shown and "<b>x</b>" not in shown
+
+
+def _write_hide_config(root: Path, patterns: list[str]) -> None:
+    config_path = root / ".astack/project.toml"
+    config_path.parent.mkdir(parents=True, exist_ok=True)
+    config_path.write_text(
+        'schema_version = 1\nprofile = "data-science"\n'
+        'capabilities = ["scientific-review", "scientific-validation"]\n'
+        f"[review]\nhide_previews = {json.dumps(patterns)}\n",
+        encoding="utf-8",
+    )
+
+
+def test_hidden_previews_never_open_or_list_files_and_keep_non_matching_outputs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write_hide_config(
+        tmp_path,
+        [
+            "data/processed/blinded/*.parquet",
+            "evidence/restricted/*",
+            "evidence/blinded.json",
+            "evidence/secret.txt",
+            "reports/figures/private/*.png",
+            "evidence/grid.tif",
+            "evidence/grid.nc",
+            "evidence/private_dir/**",
+        ],
+    )
+    secrets = {
+        "data/processed/blinded/scores.parquet": "SECRET_PARQUET_VALUE",
+        "evidence/restricted/patients.csv": "id,secret\nP001,SECRET_CSV_VALUE\n",
+        "evidence/blinded.json": '{"effect": "SECRET_JSON_VALUE"}',
+        "evidence/secret.txt": "SECRET_TEXT_VALUE",
+        "reports/figures/private/map.png": "SECRET_PNG_BYTES",
+        "evidence/grid.tif": "SECRET_TIF_BYTES",
+        "evidence/grid.nc": "SECRET_NC_BYTES",
+        "evidence/private_dir/inner_secret_name.csv": "SECRET_FOLDER_VALUE",
+    }
+    for relative, body in secrets.items():
+        _write(tmp_path, relative, body)
+    public = _write(tmp_path, "evidence/public.csv", "site,rate\nx,1.5\n")
+
+    hidden_paths = [
+        "data/processed/blinded/scores.parquet",
+        "evidence/restricted/patients.csv",
+        "evidence/blinded.json",
+        "evidence/secret.txt",
+        "reports/figures/private/map.png",
+        "evidence/grid.tif",
+        "evidence/grid.nc",
+        "evidence/private_dir",
+        "evidence/restricted/not_produced.csv",
+    ]
+    hidden_resolved = {(tmp_path / rel).resolve() for rel in hidden_paths}
+
+    real_path_open = Path.open
+    real_rglob = Path.rglob
+
+    def guarded_open(self: Path, *args: Any, **kwargs: Any) -> Any:
+        if self.resolve() in hidden_resolved:
+            pytest.fail(f"Hidden preview tried to open {self}")
+        return real_path_open(self, *args, **kwargs)
+
+    def guarded_rglob(self: Path, pattern: str) -> Any:
+        if self.resolve() in hidden_resolved:
+            pytest.fail(f"Hidden preview tried to list {self}")
+        return real_rglob(self, pattern)
+
+    def forbid_reader(name: str) -> Any:
+        def fail(*args: Any, **kwargs: Any) -> Any:
+            pytest.fail(f"Hidden preview invoked {name} with {args}")
+
+        return fail
+
+    monkeypatch.setattr(Path, "open", guarded_open)
+    monkeypatch.setattr(Path, "rglob", guarded_rglob)
+    for helper in (
+        "_open_regular_file",
+        "_delimited_preview",
+        "_parquet_preview",
+        "_raster_preview",
+        "_netcdf_preview",
+        "_text_preview",
+    ):
+        monkeypatch.setattr(project_tool, helper, forbid_reader(helper))
+
+    for relative in hidden_paths:
+        shown = project_tool.review_preview(tmp_path, relative)
+        assert shown["kind"] == "hidden", relative
+        assert relative in shown["text"]
+        assert "[review] hide_previews" in shown["text"]
+        assert "Hidden is not the same as reviewed." in shown["text"]
+        if relative == "evidence/private_dir":
+            assert "Folder" in shown["status"]
+            assert "inner_secret_name.csv" not in shown["text"]
+        elif relative.endswith("not_produced.csv"):
+            assert shown["status"] == "Not produced yet."
+        else:
+            size = (tmp_path / relative).stat().st_size
+            assert f"{size:,} bytes" in shown["text"]
+        for secret in secrets.values():
+            assert secret not in json.dumps(shown)
+
+    # Restore readers and verify a non-matching output still previews normally.
+    monkeypatch.undo()
+    shown_public = project_tool.review_preview(tmp_path, public)
+    assert shown_public["kind"] == "data"
+
+
+def test_hidden_preview_covers_symlinks_to_or_from_hidden_paths(tmp_path: Path) -> None:
+    _write_hide_config(tmp_path, ["evidence/restricted/*.csv"])
+    secret = _write(tmp_path, "evidence/restricted/secret.csv", "a\nSECRET_LINKED_VALUE\n")
+    public = _write(tmp_path, "evidence/public.csv", "a\nPUBLIC_VALUE\n")
+    (tmp_path / "evidence/alias_to_secret.csv").symlink_to(tmp_path / secret)
+    (tmp_path / "evidence/restricted/alias_to_public.csv").symlink_to(tmp_path / public)
+
+    via_public_link = project_tool.review_preview(tmp_path, "evidence/alias_to_secret.csv")
+    assert via_public_link["kind"] == "hidden"
+    assert "SECRET_LINKED_VALUE" not in json.dumps(via_public_link)
+
+    via_hidden_link = project_tool.review_preview(
+        tmp_path, "evidence/restricted/alias_to_public.csv"
+    )
+    assert via_hidden_link["kind"] == "hidden"
+    assert "PUBLIC_VALUE" not in json.dumps(via_hidden_link)
+
+
+@pytest.mark.parametrize(
+    "raw_config",
+    [
+        "[review\n",
+        '[review]\nhide_previews = "evidence/secret.csv"\n',
+        '[review]\nhide_previews = [""]\n',
+        '[review]\nhide_previews = ["/etc/passwd"]\n',
+        '[review]\nhide_previews = ["../secret.csv"]\n',
+    ],
+)
+def test_invalid_hide_previews_config_fails_closed_without_reading(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, raw_config: str
+) -> None:
+    (tmp_path / ".astack").mkdir(exist_ok=True)
+    (tmp_path / ".astack/project.toml").write_text(raw_config, encoding="utf-8")
+    relative = _write(tmp_path, "evidence/secret.csv", "id,val\n1,TOP_SECRET\n")
+
+    def unexpected_reader(*args: Any, **kwargs: Any) -> Any:
+        pytest.fail("Fail-closed preview must not read outputs")
+
+    monkeypatch.setattr(project_tool, "_delimited_preview", unexpected_reader)
+    shown = project_tool.review_preview(tmp_path, relative)
+    assert shown["kind"] == "problem"
+    assert "Preview disabled" in shown["text"]
+    assert "TOP_SECRET" not in json.dumps(shown)
+
+
+@pytest.mark.skipif(importlib.util.find_spec("marimo") is None, reason="marimo is not installed")
+def test_marimo_helpers_render_hidden_outputs_and_fail_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import marimo as mo
+
+    _write_hide_config(tmp_path, ["evidence/restricted/*.csv", "reports/figures/private/*.png"])
+    _write(tmp_path, "evidence/restricted/secret.csv", "id,val\n1,DO_NOT_LEAK\n")
+    _write(tmp_path, "reports/figures/private/chart.png", "PNG_SECRET")
+    _write(tmp_path, "evidence/public.txt", "SAFE_PUBLIC_TEXT")
+
+    def forbid_image(*args: Any, **kwargs: Any) -> Any:
+        pytest.fail("Hidden image must not call mo.image")
+
+    monkeypatch.setattr(mo, "image", forbid_image)
+
+    preview_html = project_tool._draw_preview(mo, tmp_path, "evidence/restricted/secret.csv").text
+    assert "evidence/restricted/secret.csv" in preview_html
+    assert "Hidden is not the same as reviewed." in preview_html
+    assert "DO_NOT_LEAK" not in preview_html
+
+    img_html = project_tool._draw_preview(mo, tmp_path, "reports/figures/private/chart.png").text
+    assert "reports/figures/private/chart.png" in img_html
+    assert "Hidden is not the same as reviewed." in img_html
+
+    outdated = {"item": None, "path": "evidence/restricted/secret.csv", "label": "outdated"}
+    outdated_html = project_tool._draw_output(mo, tmp_path, outdated).text
+    assert "Show this version anyway" not in outdated_html
+    assert "Hidden is not the same as reviewed." in outdated_html
+    assert "DO_NOT_LEAK" not in outdated_html
+
+    block = {
+        "type": "outputs",
+        "outputs": [
+            {"item": None, "path": "evidence/restricted/secret.csv", "label": "current"},
+            {"item": None, "path": "evidence/public.txt", "label": "current"},
+        ],
+    }
+    drawn_html = project_tool.review_draw(mo, block, {}, tmp_path).text
+    assert "evidence/restricted/secret.csv" in drawn_html
+    assert "Hidden is not the same as reviewed." in drawn_html
+    assert "DO_NOT_LEAK" not in drawn_html
+
+    # Malformed config must also fail closed when drawn directly via _draw_output.
+    (tmp_path / ".astack/project.toml").write_text(
+        '[review]\nhide_previews = ["../escape"]\n', encoding="utf-8"
+    )
+    broken_html = project_tool._draw_output(
+        mo, tmp_path, {"item": None, "path": "evidence/public.txt", "label": "current"}
+    ).text
+    assert "Preview disabled" in broken_html
+    assert "SAFE_PUBLIC_TEXT" not in broken_html
+
+
+def test_review_page_and_sections_announce_hidden_outputs_and_keep_code_strict(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = _project(tmp_path)
+    config = target / ".astack/project.toml"
+    config.write_text(
+        config.read_text(encoding="utf-8").replace("tools = []", 'tools = ["dvc"]')
+        + '\n[reproduction]\nengine = "dvc"\n'
+        + '[review]\nhide_previews = ["scripts/*.py", "evidence/restricted/*.csv"]\n',
+        encoding="utf-8",
+    )
+    _write(target, "scripts/model.py", '"""Fit model."""\nSECRET_CODE_LINE = 123\n')
+    _write(target, "evidence/restricted/blinded.csv", "id,score\n1,BLINDED_VALUE\n")
+    _write(target, "evidence/public/summary.txt", "OK\n")
+    _git_baseline(target)
+
+    stage = {
+        "name": "model",
+        "cmd": "python scripts/model.py",
+        "wdir": ".",
+        "deps": [{"path": "scripts/model.py"}],
+        "outs": [
+            {"path": "evidence/restricted/blinded.csv"},
+            {"path": "evidence/public/summary.txt"},
+        ],
+    }
+    monkeypatch.setattr(
+        project_tool,
+        "_dvc_pipeline",
+        lambda root, targets=None, read_only=False, stages_only=False: (
+            {"status": {}, "stages": [stage]},
+            "",
+        ),
+    )
+
+    # Code review remains strict even when hide_previews matches a code path.
+    assert project_tool.pending_reviews(target) == ["model: unreviewed"]
+    status = project_tool.review_status(target)
+    assert status["problem"] is None
+    assert status["units"][0]["files"] == ["scripts/model.py"]
+
+    page = project_tool.review_page(target, "model", status, {})
+    assert any("SECRET_CODE_LINE" in row["text"] for view in page["code"] for row in view["full"])
+    assert page["hidden_outputs"] == ["evidence/restricted/blinded.csv"]
+    assert page["hide_previews_problem"] is None
+
+    sections = project_tool.review_sections(page)
+    callouts = [block for block in sections if block["type"] == "callout"]
+    assert any(
+        "evidence/restricted/blinded.csv" in block["text"]
+        and "Hidden is not the same as reviewed." in block["text"]
+        for block in callouts
+    )
+
+    # Malformed config fails closed in review_page and review_sections too.
+    config.write_text('[review]\nhide_previews = "bad"\n', encoding="utf-8")
+    bad_page = project_tool.review_page(target, "model", status, {})
+    assert bad_page["hide_previews_problem"]
+    bad_sections = project_tool.review_sections(bad_page)
+    assert any(
+        block["type"] == "callout"
+        and block["kind"] == "warn"
+        and "Output previews are disabled" in block["text"]
+        for block in bad_sections
+    )
+
+
+def test_exact_hide_preview_pattern_with_brackets_matches_literally(tmp_path: Path) -> None:
+    _write_hide_config(tmp_path, ["evidence/scores[blinded].csv", "evidence/run[1]/**"])
+    _write(tmp_path, "evidence/scores[blinded].csv", "id,val\n1,SECRET_BRACKET_CSV\n")
+    _write(tmp_path, "evidence/run[1]/table.csv", "id,val\n1,SECRET_BRACKET_DIR\n")
+
+    shown_file = project_tool.review_preview(tmp_path, "evidence/scores[blinded].csv")
+    assert shown_file["kind"] == "hidden"
+    assert "SECRET_BRACKET_CSV" not in json.dumps(shown_file)
+
+    shown_dir_file = project_tool.review_preview(tmp_path, "evidence/run[1]/table.csv")
+    assert shown_dir_file["kind"] == "hidden"
+    assert "SECRET_BRACKET_DIR" not in json.dumps(shown_dir_file)
+
+
+def test_folder_preview_prunes_hidden_subfolders_without_listing_contents(tmp_path: Path) -> None:
+    _write_hide_config(tmp_path, ["evidence/private"])
+    _write(tmp_path, "evidence/public.csv", "x\n1\n")
+    _write(tmp_path, "evidence/private/patient_001_secret.csv", "x\nSECRET\n")
+
+    shown = project_tool.review_preview(tmp_path, "evidence")
+    assert shown["kind"] == "text"
+    assert "public.csv" in shown["text"]
+    assert "evidence/private" in shown["text"]
+    assert "Hidden is not the same as reviewed." in shown["text"]
+    assert "patient_001_secret.csv" not in shown["text"]
+
+
+def test_report_tab_hides_cited_evidence_and_reports_while_report_check_stays_strict(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = _project(tmp_path)
+    config = target / ".astack/project.toml"
+    config.write_text(
+        config.read_text(encoding="utf-8")
+        + '\n[review]\nhide_previews = ["evidence/model/blinded.json", "reports/secret.md"]\n',
+        encoding="utf-8",
+    )
+    _write(target, "evidence/model/blinded.json", json.dumps({"effect": 987654}))
+    _write(
+        target,
+        "reports/study.md",
+        "---\nstatus: draft\n---\n\n"
+        "Reported effect is [0.10](../evidence/model/blinded.json#/effect).\n",
+    )
+    _write(target, "reports/secret.md", "---\nstatus: draft\n---\n\nTOP_SECRET_REPORT_TEXT\n")
+    _git_baseline(target)
+
+    # Standalone report-check remains strict and still flags the mismatch.
+    strict = project_tool.check_report(target, target / "reports/study.md", {"outputs": []})
+    assert any(p["kind"] == "value-mismatch" for p in strict["problems"])
+
+    # Notebook Report tab must never read hidden JSON evidence or hidden report files.
+    found = project_tool.review_reports(
+        target, _report_status(), {"evidence/model/blinded.json": "outdated"}
+    )
+    assert found["problem"] is None
+    by_path = {item["path"]: item for item in found["reports"]}
+    assert "987654" not in json.dumps(found)
+    assert "TOP_SECRET_REPORT_TEXT" not in json.dumps(found)
+    study_claim = by_path["reports/study.md"]["claims"][0]
+    assert any(note["kind"] == "hidden-preview" for note in study_claim["notes"])
+    assert any(note["kind"] == "hidden-preview" for note in by_path["reports/secret.md"]["notes"])
+    study_index = [item["path"] for item in found["reports"]].index("reports/study.md")
+    claim_html = "".join(
+        block["html"]
+        for block in project_tool.review_report_page(found, report_index=study_index)
+        if block["type"] == "claim"
+    )
+    assert "<strong>outdated, hidden preview</strong>" in claim_html
+    assert "987654" not in claim_html
+
+    # Invalid hide_previews config fails closed in review_reports without reading reports.
+    config.write_text('[review]\nhide_previews = ["../bad"]\n', encoding="utf-8")
+    broken = project_tool.review_reports(target, _report_status(), {})
+    assert broken["problem"] and "Report view disabled" in broken["problem"]
+    assert broken["reports"] == []
+
+
+def test_report_tab_never_opens_hidden_run_records_or_hidden_report_folders(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = _project(tmp_path)
+    config = target / ".astack/project.toml"
+    config.write_text(
+        config.read_text(encoding="utf-8")
+        + '\n[review]\nhide_previews = ["evidence/model/runs/*.json", "reports/private"]\n',
+        encoding="utf-8",
+    )
+    run_file = _write(target, "evidence/model/runs/r1.json", json.dumps({"secret": 777}))
+    _write(
+        target,
+        "reports/study.md",
+        "---\nstatus: draft\n---\n\nRun value [1.0](../evidence/model/runs/r1.json#/secret).\n",
+    )
+    _write(target, "reports/private/patient_001.md", "---\nstatus: draft\n---\n\nPRIVATE\n")
+    _git_baseline(target)
+
+    # Isolate the freshness pass so this test directly guards the report-tab citation path.
+    monkeypatch.setattr(
+        project_tool,
+        "_review_output_status",
+        lambda _root: {"status": "available", "problem": None, "outputs": []},
+    )
+    hidden_run = (target / run_file).resolve()
+    real_open = Path.open
+    real_open_regular = project_tool._open_regular_file
+    real_run_citation = project_tool.run_record_citation
+
+    def guarded_open(self: Path, *args: Any, **kwargs: Any) -> Any:
+        if self.resolve() == hidden_run:
+            pytest.fail(f"Report tab opened hidden run record via Path.open: {self}")
+        return real_open(self, *args, **kwargs)
+
+    def guarded_open_regular(path: Path) -> Any:
+        if path.resolve() == hidden_run:
+            pytest.fail(f"Report tab opened hidden run record via _open_regular_file: {path}")
+        return real_open_regular(path)
+
+    def guarded_run_citation(root: Path, relative: str) -> Any:
+        if (root / relative).resolve() == hidden_run:
+            pytest.fail(f"Report tab invoked run_record_citation on hidden file: {relative}")
+        return real_run_citation(root, relative)
+
+    monkeypatch.setattr(Path, "open", guarded_open)
+    monkeypatch.setattr(project_tool, "_open_regular_file", guarded_open_regular)
+    monkeypatch.setattr(project_tool, "run_record_citation", guarded_run_citation)
+    found = project_tool.review_reports(target, _report_status(), {})
+    assert found["problem"] is None
+    paths = [entry["path"] for entry in found["reports"]]
+    assert "reports/private" in paths
+    assert not any("patient_001.md" in item for item in paths)
+    assert "patient_001.md" not in json.dumps(found)
+    assert "777" not in json.dumps(found)
+    study = next(entry for entry in found["reports"] if entry["path"] == "reports/study.md")
+    assert any(note["kind"] == "hidden-preview" for note in study["claims"][0]["notes"])
+
+    # Hidden report folders render path + hidden notice only, never draft or empty-claims prose.
+    private_index = paths.index("reports/private")
+    blocks = project_tool.review_report_page(found, report_index=private_index)
+    rendered = json.dumps(blocks)
+    assert "reports/private" in rendered
+    assert "Hidden is not the same as reviewed." in rendered
+    assert "draft" not in rendered
+    assert "No cited figures or numbers" not in rendered
+
+
+def test_case_and_unicode_equivalent_hidden_paths_match_on_filesystem(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write_hide_config(tmp_path, ["evidence/restricted/table.csv", "evidence/café.txt"])
+    _write(tmp_path, "evidence/restricted/table.csv", "a\nCASE_SECRET\n")
+    _write(tmp_path, "evidence/café.txt", "UNICODE_SECRET\n")
+
+    # On macOS (or any case-insensitive volume), test real filesystem detection without mocks.
+    if sys.platform == "darwin":
+        shown_unicode = project_tool.review_preview(tmp_path, "evidence/CAFE\u0301.txt")
+        assert shown_unicode["kind"] == "hidden"
+        assert "UNICODE_SECRET" not in json.dumps(shown_unicode)
+
+    monkeypatch.setattr(project_tool, "_is_case_insensitive_volume", lambda _root: True)
+    shown = project_tool.review_preview(tmp_path, "evidence/Restricted/Table.CSV")
+    assert shown["kind"] == "hidden"
+    assert "CASE_SECRET" not in json.dumps(shown)
+
+    # On a case-sensitive volume, an exact lowercase rule does not hide a differently cased path.
+    monkeypatch.setattr(project_tool, "_is_case_insensitive_volume", lambda _root: False)
+    assert not project_tool._is_preview_hidden(
+        tmp_path, "evidence/Restricted/Table.CSV", ["evidence/restricted/table.csv"]
+    )
+    assert project_tool._hide_preview_matches(
+        "evidence/CAFE\u0301.txt",
+        "evidence/café.txt",
+        case_insensitive=True,
+        normalize_unicode=True,
+    )
+
+
+def test_multiple_double_star_segments_match_independently(tmp_path: Path) -> None:
+    _write_hide_config(tmp_path, ["evidence/**/private/**/score.txt"])
+    _write(tmp_path, "evidence/run-1/private/score.txt", "SECRET_MULTI_STAR\n")
+    _write(tmp_path, "evidence/private/score.txt", "SECRET_ZERO_BOTH\n")
+    _write(tmp_path, "evidence/run-1/private/public.txt", "PUBLIC_SIBLING\n")
+
+    for hidden_rel in ("evidence/run-1/private/score.txt", "evidence/private/score.txt"):
+        shown = project_tool.review_preview(tmp_path, hidden_rel)
+        assert shown["kind"] == "hidden", hidden_rel
+        assert "SECRET_" not in json.dumps(shown)
+
+    shown_public = project_tool.review_preview(tmp_path, "evidence/run-1/private/public.txt")
+    assert shown_public == {"kind": "text", "text": "PUBLIC_SIBLING\n"}

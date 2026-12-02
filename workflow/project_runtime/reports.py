@@ -421,6 +421,8 @@ def _check_report_link(
     destination: str,
     image: bool,
     evidence: tuple[dict[str, Any], bool, list[dict[str, Any]], Path] | None = None,
+    *,
+    hide_evidence: Any = None,
 ) -> list[dict[str, Any]]:
     cited = _is_cited_value(text)
     kind = "figure" if image else "cited value" if cited else None
@@ -468,8 +470,8 @@ def _check_report_link(
         ]
     # Resolve `..` the way a browser does, by the text of the path, before the filesystem
     # follows any symlink.
-    resolved = Path(posixpath.normpath(posixpath.join(report.parent.as_posix(), location)))
-    resolved = resolved.resolve()
+    raw_target = Path(posixpath.normpath(posixpath.join(report.parent.as_posix(), location)))
+    resolved = raw_target.resolve()
     if kind is None:
         if not resolved.exists():
             return [_problem(line, "missing-file", f"Link target does not exist: {location}")]
@@ -480,6 +482,10 @@ def _check_report_link(
         return [
             _problem(line, "outside-project", f"The {kind} points outside the project: {location}")
         ]
+    try:
+        raw_relative: str | None = raw_target.relative_to(root.resolve()).as_posix()
+    except ValueError:
+        raw_relative = None
     if not any(relative.startswith(prefix) for prefix in REPORT_EVIDENCE_ROOTS):
         allowed = ", ".join(REPORT_EVIDENCE_ROOTS)
         return [
@@ -491,6 +497,18 @@ def _check_report_link(
         ]
     if not resolved.is_file():
         return [_problem(line, "missing-file", f"The {kind} points at a missing file: {relative}")]
+    # In the review notebook's Report tab, never open hidden evidence (including run records).
+    if hide_evidence is not None and hide_evidence(raw_relative or relative, resolved):
+        if evidence is not None:
+            evidence[2].append(
+                _problem(
+                    line,
+                    "hidden-preview",
+                    f"Preview content for {relative} is hidden by [review] hide_previews in "
+                    ".astack/project.toml. Hidden is not the same as reviewed.",
+                )
+            )
+        return []
     problems = _evidence_problems(evidence, line, kind, relative)
     if image or not fragment:
         return problems
@@ -539,7 +557,12 @@ def check_report(
 
 
 def _check_report_text(
-    root: Path, report: Path, text: str, output_state: dict[str, Any] | None = None
+    root: Path,
+    report: Path,
+    text: str,
+    output_state: dict[str, Any] | None = None,
+    *,
+    hide_evidence: Any = None,
 ) -> dict[str, Any]:
     """Check one already-read report. A finding from a link or figure names its parsed `item`."""
     relative = report.relative_to(root).as_posix() if report.is_relative_to(root) else str(report)
@@ -564,7 +587,14 @@ def _check_report_text(
             cited += kind == "link" and _is_cited_value(label)
             noted = len(notes)
             found = _check_report_link(
-                root, report, line, label, destination, kind == "figure", evidence
+                root,
+                report,
+                line,
+                label,
+                destination,
+                kind == "figure",
+                evidence,
+                hide_evidence=hide_evidence,
             )
             for finding in [*found, *notes[noted:]]:
                 finding["item"] = index

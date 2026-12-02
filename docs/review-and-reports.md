@@ -29,6 +29,23 @@ Only a human signs off code. Agents are prohibited from calling `record_review` 
 
 Missing sign-offs are human work, so they block only the RELEASE tier via `astack run review-status --require-reviewed` in `[validation] release`. Routine CHECK runs `just review-check` (`marimo check`).
 
+### Hiding sensitive output previews
+
+By default, `just review` previews declared stage outputs (tables, JSON, text, images, rasters, NetCDF, and folder listings). Projects with restricted, personal, or blinded outputs can opt into hiding preview contents by listing project-relative paths or glob patterns under `[review]` in `.astack/project.toml`:
+
+```toml
+[review]
+hide_previews = [
+  "data/processed/blinded/*.parquet",
+  "evidence/restricted/table.csv",
+]
+```
+
+- **Safe metadata only in previews.** For any output matching `hide_previews`, preview rendering never reads file contents or lists hidden folders (including hidden subfolders), and the Report tab never opens hidden report files, descends into hidden report folders, or quotes values from hidden evidence. The notebook shows only the path, file size or existence status from `stat`, and a notice naming the hidden paths. Output freshness checks (`current`/`outdated`, used on step pages and the Report tab) still inspect DVC status, run records, and output folders to compute labels without displaying file contents.
+- **Hidden is not reviewed.** The notebook explicitly reminds the reviewer that hidden preview content has not been inspected or reviewed.
+- **Fail closed.** If `.astack/project.toml` cannot be parsed or `[review] hide_previews` is invalid (for example a non-list, empty string, absolute path, or `..` traversal), output previews are disabled instead of falling back to showing potentially sensitive files.
+- **Code sign-off stays strict.** `hide_previews` applies to output previews only and never hides code files or bypasses code diffs or sign-offs. Keep sensitive input tables under `data/raw/` or `data/manual/`, which are already treated as data inputs rather than reviewable code.
+
 ### Keeping the review notebook thin
 
 All review logic lives in the managed runtime (`.astack/workflow.py`), not inside `notebooks/review.py`. That keeps `notebooks/review.py` thin so astack upgrades improve the review workflow without overwriting user files, and an unmodified `notebooks/review.py` never triggers notebook-only analysis warnings.

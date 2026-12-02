@@ -24,6 +24,7 @@ import sys
 import tempfile
 import time
 import tomllib
+import unicodedata
 import zlib
 from bisect import bisect_right
 from collections.abc import Callable
@@ -65,6 +66,7 @@ try:
         RISK_LEVELS,
         project_config,
         project_profile,
+        review_hide_preview_patterns,
         review_policy,
         review_policy_for_config,
         run_project_validation,
@@ -77,6 +79,7 @@ except ImportError:
         RISK_LEVELS,
         project_config,
         project_profile,
+        review_hide_preview_patterns,
         review_policy,
         review_policy_for_config,
         run_project_validation,

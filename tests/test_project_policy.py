@@ -208,3 +208,69 @@ def test_malformed_capabilities_are_not_interpreted_as_missing_science(tmp_path:
     )
     with pytest.raises(ValueError, match="list of strings"):
         policy.project_config(tmp_path)
+
+
+def test_review_hide_previews_normalizes_valid_patterns() -> None:
+    config = {
+        "schema_version": 1,
+        "profile": "general",
+        "review": {
+            "hide_previews": [
+                "data/processed/blinded/*.parquet",
+                "./evidence/restricted/table.csv",
+                "evidence/folder/",
+            ]
+        },
+    }
+    assert policy.validate_project_config(config) is config
+    assert policy.review_hide_preview_patterns(config) == [
+        "data/processed/blinded/*.parquet",
+        "evidence/restricted/table.csv",
+        "evidence/folder",
+    ]
+    assert policy.review_hide_preview_patterns({"review": {"hide_previews": []}}) == []
+
+
+@pytest.mark.parametrize(
+    "review_value",
+    [
+        "not-a-table",
+        {"hide_previews": "evidence/table.csv"},
+        {"hide_previews": 123},
+        {"hide_previews": True},
+        {"hide_previews": [""]},
+        {"hide_previews": ["   "]},
+        {"hide_previews": [123]},
+        {"hide_previews": ["evidence/a\x00b.csv"]},
+        {"hide_previews": ["/etc/passwd"]},
+        {"hide_previews": [r"\secret\table.csv"]},
+        {"hide_previews": [r"C:\secret\table.csv"]},
+        {"hide_previews": ["C:secret.csv"]},
+        {"hide_previews": ["../secret.csv"]},
+        {"hide_previews": ["evidence/../secret.csv"]},
+        {"hide_previews": [".."]},
+        {"hide_previews": [r"evidence\..\secret.csv"]},
+        {"hide_previews": ["."]},
+        {"hide_previews": ["./"]},
+    ],
+)
+def test_invalid_review_hide_previews_fail_validation(review_value: object) -> None:
+    with pytest.raises(ValueError):
+        policy.validate_project_config({"profile": "general", "review": review_value})
+
+
+def test_hide_previews_alone_does_not_enable_science_policy(tmp_path: Path) -> None:
+    from astack import installation as install
+    from workflow.project_runtime import common
+
+    root = _general(tmp_path)
+    subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+    config_path = root / ".astack/project.toml"
+    config_path.write_text(
+        config_path.read_text() + '\n[review]\nhide_previews = ["evidence/blinded/*.csv"]\n'
+    )
+    reviewed = policy.review_policy(root, ["src/app.js"])
+    assert reviewed["required_axes"] == ["acceptance", "engineering_reproducibility"]
+    assert reviewed["scientific_applicability"] == "interpretive"
+    assert not common._science_applies(root)
+    assert install._policy_state(root)["scientific_obligations"] == []
