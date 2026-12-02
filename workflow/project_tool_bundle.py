@@ -4179,8 +4179,8 @@ def _check_structure(root: Path, findings: list[Finding]) -> None:
             )
         )
     else:
-        validation_workflows = []
-        invalid_validation_workflows = []
+        applicable_workflows = []
+        valid_validation_workflows = []
         unparseable_workflows = []
         ship_ready_only_workflows = []
         ci_declaration: Any = None
@@ -4209,15 +4209,15 @@ def _check_structure(root: Path, findings: list[Finding]) -> None:
             if not triggers:
                 continue
             relative = path.relative_to(root).as_posix()
-            validation_workflows.append(relative)
+            applicable_workflows.append(relative)
             has_ship_ready = any(
                 active and value == "just ship-ready" for value, active in run_values
             )
             has_ci_check = any(active and value == "just ci-check" for value, active in run_values)
-            if not (has_ship_ready or (ci_recipe and has_ci_check)):
-                invalid_validation_workflows.append(str(path.relative_to(root)))
-            elif has_ship_ready and not has_ci_check:
-                ship_ready_only_workflows.append(relative)
+            if has_ship_ready or (ci_recipe and has_ci_check):
+                valid_validation_workflows.append(relative)
+                if has_ship_ready and not has_ci_check:
+                    ship_ready_only_workflows.append(relative)
         if unparseable_workflows:
             findings.append(
                 _finding(
@@ -4228,7 +4228,7 @@ def _check_structure(root: Path, findings: list[Finding]) -> None:
                     ", ".join(sorted(unparseable_workflows)),
                 )
             )
-        if not validation_workflows:
+        if not applicable_workflows:
             findings.append(
                 _finding(
                     "P1",
@@ -4242,17 +4242,18 @@ def _check_structure(root: Path, findings: list[Finding]) -> None:
                     ".github/workflows",
                 )
             )
-        elif invalid_validation_workflows:
+        elif not valid_validation_workflows:
             findings.append(
                 _finding(
                     "P1",
                     "workflow",
                     "ci-ship-ready",
                     (
-                        "CI validation workflows must contain an active exact "
-                        "`run: just ship-ready` (or `run: just ci-check` in local-only mode) step."
+                        "At least one pull_request or push CI workflow must contain an active "
+                        "exact `run: just ship-ready` (or `run: just ci-check` in local-only mode) "
+                        "step."
                     ),
-                    ", ".join(sorted(invalid_validation_workflows)),
+                    ", ".join(sorted(applicable_workflows)),
                 )
             )
         if (

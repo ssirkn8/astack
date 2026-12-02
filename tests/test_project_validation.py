@@ -290,6 +290,10 @@ def test_structure_audit_accepts_generated_strict_ship_ready_recipe(tmp_path: Pa
             "      - continue-on-error: true\n        run: just ship-ready\n"
         ),
         (
+            "on:\n  pull_request:\njobs:\n  check:\n    if: false\n"
+            "    steps:\n      - run: just ship-ready\n"
+        ),
+        (
             "on:\n  pull_request:\njobs:\n  check:\n    continue-on-error: true\n"
             "    steps:\n      - run: just ship-ready\n"
         ),
@@ -320,6 +324,7 @@ def test_structure_audit_does_not_use_unrelated_scheduled_ship_ready_workflow(
     tmp_path: Path,
 ) -> None:
     target = _project(tmp_path)
+    (target / ".github/workflows/checks.yml").unlink()
     (target / ".github/workflows/scheduled.yml").write_text(
         (
             "on:\n  schedule:\n    - cron: '0 0 * * *'\n"
@@ -365,19 +370,128 @@ def test_structure_audit_requires_applicable_validation_workflow(tmp_path: Path,
     assert any(item["check"] == "ci-ship-ready" for item in result["findings"])
 
 
-def test_structure_audit_requires_ship_ready_for_deployment_workflow(
+@pytest.mark.parametrize("validation_step", ["just ci-check", "just ship-ready"])
+def test_structure_audit_allows_extra_pr_workflow_with_valid_validation_workflow(
+    tmp_path: Path, validation_step: str
+) -> None:
+    target = _project(tmp_path)
+    (target / ".github/workflows/checks.yml").write_text(
+        f"on:\n  pull_request:\njobs:\n  check:\n    steps:\n      - run: {validation_step}\n",
+        encoding="utf-8",
+    )
+    (target / ".github/workflows/pr-title.yml").write_text(
+        (
+            "on:\n  pull_request:\n    types: [opened, edited, synchronize, reopened]\n"
+            'jobs:\n  title:\n    steps:\n      - run: echo "$PR_TITLE"\n'
+        ),
+        encoding="utf-8",
+    )
+
+    result = project_tool.audit(target)
+
+    assert not any(item["check"] == "ci-ship-ready" for item in result["findings"])
+
+
+def test_structure_audit_rejects_extra_workflow_without_valid_validation_workflow(
     tmp_path: Path,
 ) -> None:
     target = _project(tmp_path)
-    (target / ".github/workflows/deploy.yml").write_text(
-        ("on:\n  push:\njobs:\n  deploy:\n    steps:\n      - run: just deploy\n"),
+    (target / ".github/workflows/checks.yml").unlink()
+    (target / ".github/workflows/pr-title.yml").write_text(
+        (
+            "on:\n  pull_request:\n    types: [opened, edited, synchronize, reopened]\n"
+            'jobs:\n  title:\n    steps:\n      - run: echo "$PR_TITLE"\n'
+        ),
         encoding="utf-8",
     )
 
     result = project_tool.audit(target)
 
     finding = next(item for item in result["findings"] if item["check"] == "ci-ship-ready")
-    assert "deploy.yml" in finding["evidence"]
+    assert finding["priority"] == "P1"
+    assert "pr-title.yml" in finding["evidence"]
+
+
+@pytest.mark.parametrize(
+    "validation_workflow",
+    [
+        (
+            "on:\n  pull_request:\njobs:\n  check:\n    steps:\n"
+            "      - if: false\n        run: just ship-ready\n"
+        ),
+        (
+            "on:\n  pull_request:\njobs:\n  check:\n    continue-on-error: true\n"
+            "    steps:\n      - run: just ci-check\n"
+        ),
+    ],
+)
+def test_structure_audit_does_not_count_inactive_validation_step_with_extra_workflow(
+    tmp_path: Path, validation_workflow: str
+) -> None:
+    target = _project(tmp_path)
+    (target / ".github/workflows/checks.yml").write_text(validation_workflow, encoding="utf-8")
+    (target / ".github/workflows/pr-title.yml").write_text(
+        'on:\n  pull_request:\njobs:\n  title:\n    steps:\n      - run: echo "$PR_TITLE"\n',
+        encoding="utf-8",
+    )
+
+    result = project_tool.audit(target)
+
+    finding = next(item for item in result["findings"] if item["check"] == "ci-ship-ready")
+    assert finding["priority"] == "P1"
+
+
+def test_structure_audit_rejects_unparseable_extra_workflow_alongside_valid_workflow(
+    tmp_path: Path,
+) -> None:
+    target = _project(tmp_path)
+    (target / ".github/workflows/pr-title.yml").write_text("on: [pull_request\n", encoding="utf-8")
+
+    result = project_tool.audit(target)
+
+    finding = next(item for item in result["findings"] if item["check"] == "ci-workflow-parse")
+    assert finding["priority"] == "P1"
+    assert "pr-title.yml" in finding["evidence"]
+
+
+def test_structure_audit_keeps_local_only_hint_with_extra_workflow(tmp_path: Path) -> None:
+    target = _project(tmp_path)
+    (target / ".github/workflows/checks.yml").write_text(
+        "on:\n  pull_request:\njobs:\n  check:\n    steps:\n      - run: just ship-ready\n",
+        encoding="utf-8",
+    )
+    (target / ".github/workflows/pr-title.yml").write_text(
+        'on:\n  pull_request:\njobs:\n  title:\n    steps:\n      - run: echo "$PR_TITLE"\n',
+        encoding="utf-8",
+    )
+    (target / "data/sources.yml").write_text(
+        (
+            "schema_version: 2\n"
+            "sources:\n"
+            "  raw_snapshot:\n"
+            "    title: Raw\n"
+            "    path: data/raw/sample.csv\n"
+            "    origin: Local\n"
+            "    provider: Local\n"
+            "    access_date: '2026-11-03'\n"
+            "    version: v1\n"
+            "    license: Internal\n"
+            f"    raw_checksum: {'a' * 64}\n"
+            "    sensitivity: private\n"
+            "    allowed_outputs: [aggregate]\n"
+            "    redistribution: prohibited\n"
+            "    citation: Local (2026)\n"
+            "    availability: local_only\n"
+        ),
+        encoding="utf-8",
+    )
+
+    result = project_tool.audit(target)
+
+    assert not any(item["check"] == "ci-ship-ready" for item in result["findings"])
+    hint = next(item for item in result["findings"] if item["check"] == "ci-local-sources-hint")
+    assert hint["priority"] == "P2"
+    assert hint["evidence"] == ".github/workflows/checks.yml"
 
 
 @pytest.mark.parametrize(
@@ -422,8 +536,9 @@ def test_structure_audit_ignores_run_keys_outside_job_steps(tmp_path: Path) -> N
         "jobs:\n  custom:\n    uses: owner/repository/.github/workflows/check.yml@main\n",
     ],
 )
-def test_every_relevant_workflow_requires_the_strict_gate(tmp_path: Path, jobs: str) -> None:
+def test_single_relevant_workflow_requires_the_strict_gate(tmp_path: Path, jobs: str) -> None:
     target = _project(tmp_path)
+    (target / ".github/workflows/checks.yml").unlink()
     (target / ".github/workflows/custom.yml").write_text(
         "on: pull_request\n" + jobs,
         encoding="utf-8",
