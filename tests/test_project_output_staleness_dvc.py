@@ -514,3 +514,166 @@ def test_any_program_reading_an_undeclared_derived_file_fails_the_stage(
     result = project_tool.run_checked_dvc_stages(target, force=True, targets=[], environment={})
     assert result["stages"]["copy"]["inputs_locked"] is True
     assert (target / "evidence/a/copy.txt").read_text(encoding="utf-8") == "1"
+
+
+@skip_without_dvc
+def test_real_dvc_foreach_and_matrix_outputs_reproduce_and_verify(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = _pipeline(
+        tmp_path,
+        monkeypatch,
+        "stages:\n"
+        "  per_item:\n"
+        "    foreach: [a, b]\n"
+        "    do:\n"
+        "      cmd: python scripts/make.py ${item}\n"
+        "      deps: [scripts/make.py]\n"
+        "      outs:\n"
+        "        - data/processed/analysis/${item}.txt:\n"
+        "            cache: false\n"
+        "      metrics:\n"
+        "        - evidence/analysis/${item}.json:\n"
+        "            cache: false\n"
+        "      plots:\n"
+        "        - reports/figures/analysis/${item}.png:\n"
+        "            cache: false\n"
+        "  grid:\n"
+        "    matrix:\n"
+        "      model: [m1, m2]\n"
+        "      fold: [0]\n"
+        "    cmd: python scripts/grid.py ${item.model} ${item.fold}\n"
+        "    deps: [scripts/grid.py]\n"
+        "    outs:\n"
+        "      - data/processed/analysis/${item.model}_${item.fold}.txt:\n"
+        "          cache: false\n"
+        "  plain:\n"
+        "    cmd: python scripts/make.py plain\n"
+        "    deps: [scripts/make.py]\n"
+        "    outs:\n"
+        "      - data/processed/analysis/plain.txt:\n"
+        "          cache: false\n",
+    )
+    config = target / ".astack/project.toml"
+    config.write_text(
+        config.read_text(encoding="utf-8")
+        .replace('stage = "exploratory"', 'stage = "material"')
+        .replace("components = []", 'components = ["analysis"]')
+        + '\n[reproduction]\nengine = "dvc"\ncomponent = "analysis"\n',
+        encoding="utf-8",
+    )
+    (target / "scripts/make.py").write_text(
+        "import json, sys\n"
+        "from pathlib import Path\n"
+        "item = sys.argv[1]\n"
+        "Path('data/processed/analysis').mkdir(parents=True, exist_ok=True)\n"
+        "Path(f'data/processed/analysis/{item}.txt').write_text(f'{item}\\n', encoding='utf-8')\n"
+        "if item != 'plain':\n"
+        "    Path('evidence/analysis').mkdir(parents=True, exist_ok=True)\n"
+        "    Path(f'evidence/analysis/{item}.json').write_text(\n"
+        "        json.dumps({'item': item}) + '\\n', encoding='utf-8'\n"
+        "    )\n"
+        "    Path('reports/figures/analysis').mkdir(parents=True, exist_ok=True)\n"
+        "    Path(f'reports/figures/analysis/{item}.png').write_bytes(f'png-{item}'.encode())\n",
+        encoding="utf-8",
+    )
+    (target / "scripts/grid.py").write_text(
+        "import sys\n"
+        "from pathlib import Path\n"
+        "model, fold = sys.argv[1], sys.argv[2]\n"
+        "Path('data/processed/analysis').mkdir(parents=True, exist_ok=True)\n"
+        "Path(f'data/processed/analysis/{model}_{fold}.txt').write_text(\n"
+        "    f'{model}-{fold}\\n', encoding='utf-8'\n"
+        ")\n",
+        encoding="utf-8",
+    )
+    (target / "tests/test_pipeline.py").write_text(
+        "def test_pipeline_contract():\n    assert True\n", encoding="utf-8"
+    )
+    (target / "reports/study.md").write_text("# Study\n", encoding="utf-8")
+    _repro(target)
+
+    expected_outputs = [
+        "data/processed/analysis/a.txt",
+        "data/processed/analysis/b.txt",
+        "data/processed/analysis/m1_0.txt",
+        "data/processed/analysis/m2_0.txt",
+        "data/processed/analysis/plain.txt",
+        "evidence/analysis/a.json",
+        "evidence/analysis/b.json",
+        "reports/figures/analysis/a.png",
+        "reports/figures/analysis/b.png",
+    ]
+    outputs, errors = project_tool._dvc_pipeline_outputs(target)
+    assert errors == []
+    assert outputs == expected_outputs
+
+    first = project_tool.run_reproduction(target, promote=True)
+    assert first["status"] == "command-succeeded"
+    assert sorted(first["provenance"]["outputs"]) == expected_outputs
+    _git_baseline(target)
+
+    second = project_tool.run_reproduction(target, promote=True, verify=True)
+    assert second["status"] == "verified"
+    assert sorted(second["provenance"]["outputs"]) == expected_outputs
+    _git_baseline(target)
+    audit_checks = {item["check"] for item in project_tool.audit(target, strict=True)["findings"]}
+    assert not (
+        audit_checks
+        & {
+            "dvc-pipeline",
+            "dvc-output-path",
+            "reproduction-outputs",
+            "reproduction-unverified",
+            "run-provenance",
+        }
+    )
+
+    (target / "data/processed/analysis/b.txt").write_text("tampered\n", encoding="utf-8")
+    tampered_checks = {
+        item["check"] for item in project_tool.audit(target, strict=True)["findings"]
+    }
+    assert "run-provenance" in tampered_checks
+
+
+@skip_without_dvc
+def test_real_dvc_foreach_and_matrix_unsafe_and_raw_outputs_fail(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = _pipeline(
+        tmp_path,
+        monkeypatch,
+        "stages:\n"
+        "  bad_escape:\n"
+        "    foreach: [a]\n"
+        "    do:\n"
+        "      cmd: echo ${item}\n"
+        "      outs:\n"
+        "        - ../escape/${item}.txt\n"
+        "  bad_raw:\n"
+        "    matrix:\n"
+        "      k: [b]\n"
+        "    cmd: echo ${item.k}\n"
+        "    outs:\n"
+        "      - data/raw/${item.k}.txt\n",
+    )
+    config = target / ".astack/project.toml"
+    config.write_text(
+        config.read_text(encoding="utf-8")
+        .replace('stage = "exploratory"', 'stage = "material"')
+        .replace("components = []", 'components = ["analysis"]')
+        + '\n[reproduction]\nengine = "dvc"\ncomponent = "analysis"\n',
+        encoding="utf-8",
+    )
+
+    outputs, errors = project_tool._dvc_pipeline_outputs(target)
+    assert outputs == ["data/raw/b.txt"]
+    assert any("bad_escape@a" in error and "unsafe" in error for error in errors)
+
+    audit_result = project_tool.audit(target)
+    checks = {(item["check"], item["evidence"]) for item in audit_result["findings"]}
+    assert ("dvc-output-path", "data/raw/b.txt") in checks
+    assert any(
+        item["check"] == "dvc-pipeline" and "bad_escape@a" in item["evidence"]
+        for item in audit_result["findings"]
+    )
