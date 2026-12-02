@@ -145,3 +145,19 @@ def test_default_ci_does_not_run_expensive_validation_tiers() -> None:
 
     assert "just verify" not in workflow
     assert "just release" not in workflow
+
+
+def test_generated_project_guidance_recommends_merge_commits_for_verified_runs() -> None:
+    agents = Path("templates/project/AGENTS.md").read_text(encoding="utf-8")
+    repro_doc = Path("docs/data-and-reproducibility.md").read_text(encoding="utf-8")
+    audit_doc = Path("docs/checks-and-audit.md").read_text(encoding="utf-8")
+    maintainer_doc = Path("docs/maintainer-releases.md").read_text(encoding="utf-8")
+
+    assert "regular merge commits" in agents
+    assert "not squash or rebase merges" in agents
+    assert "full-send" in agents
+    assert "regular merge commits" in repro_doc
+    assert "maintainer-releases.md" in repro_doc
+    assert "regular merge commits" in audit_doc
+    assert "AGENTS.md" in audit_doc
+    assert "regular merge commits" in maintainer_doc

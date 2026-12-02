@@ -505,6 +505,7 @@ def test_a_review_from_another_history_is_never_diffed(tmp_path: Path) -> None:
     since = _rows(target)["analysis"]["since_review"]
     assert since["mode"] == "full"
     assert "could not verify" in since["why"]
+    assert "squash or rebase" in since["why"]
     assert project_tool.review_status(target)["last_review"]["commits_since"] is None
 
 

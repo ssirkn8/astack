@@ -58,6 +58,21 @@ def _checks(target: Path, *, strict: bool = False) -> set[str]:
     return {item["check"] for item in project_tool.audit(target, strict=strict)["findings"]}
 
 
+def _git(target: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", "-c", "user.name=T", "-c", "user.email=t@example.com", *args],
+        cwd=target,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+
+
+def _finding(target: Path, check: str, *, strict: bool = False) -> dict[str, object]:
+    findings = project_tool.audit(target, strict=strict)["findings"]
+    return next(item for item in findings if item["check"] == check)
+
+
 def test_audit_reproduction_noop_command_is_not_reproduced(tmp_path: Path) -> None:
     """Regression for the pre-publication audit reproduction (row R1)."""
     target = _project(tmp_path)
@@ -301,3 +316,199 @@ def test_output_tree_rejects_directory_symlinks(tmp_path: Path) -> None:
 
     with pytest.raises(RuntimeError, match="non-regular"):
         project_tool._output_tree_sha256(tree)
+
+
+def _verified_feature_branch(target: Path) -> tuple[str, str]:
+    _git_baseline(target)
+    _git(target, "checkout", "-b", "feature")
+    _material(target)
+    _commit(target, "add material pipeline")
+    project_tool.run_reproduction(target, promote=True)
+    _commit(target, "promote reference")
+    verified = project_tool.run_reproduction(target, promote=True, verify=True)
+    assert verified["status"] == "verified"
+    _commit(target, "promote verified")
+    rel_record = Path(verified["promoted_record"]).relative_to(target).as_posix()
+    recorded_commit = str(verified["provenance"]["git_commit"])
+    return rel_record, recorded_commit
+
+
+def test_regular_merge_commit_preserves_verified_run_record(tmp_path: Path) -> None:
+    target = _project(tmp_path)
+    _verified_feature_branch(target)
+    _git(target, "checkout", "main")
+    _git(target, "merge", "--no-ff", "feature", "-m", "Merge feature")
+
+    checks = _checks(target, strict=True)
+    assert "run-provenance" not in checks
+    assert "reproduction-unverified" not in checks
+
+
+def test_squash_merge_reports_actionable_diagnostic_and_recovers_cleanly(tmp_path: Path) -> None:
+    target = _project(tmp_path)
+    rel_record, recorded_commit = _verified_feature_branch(target)
+    _git(target, "checkout", "main")
+    _git(target, "merge", "--squash", "feature")
+    _git(target, "commit", "-m", "Squash feature")
+
+    finding = _finding(target, "run-provenance", strict=True)
+    assert finding["priority"] == "P1"
+    assert finding["evidence"] == rel_record
+    message = str(finding["message"])
+    assert recorded_commit[:12] in message
+    assert "squash or rebase" in message
+    assert "regular merge commits" in message
+    assert "just reproduce --promote" in message
+    assert "just reproduce --promote --verify" in message
+
+    rerun = project_tool.run_reproduction(target, verify=True)
+    assert rerun["status"] == "command-succeeded"
+    reason = str(rerun["provenance"]["verification"]["reason"])
+    assert "no promoted reference" in reason
+    assert rel_record in reason
+    assert recorded_commit[:12] in reason
+    assert "squash or rebase" in reason
+    assert "just reproduce --promote --verify" in reason
+
+    # Refreshing on main restores verification, and a later code edit on main must not blame
+    # the earlier squash-merged record.
+    project_tool.run_reproduction(target, promote=True)
+    _commit(target, "refresh reference")
+    refreshed = project_tool.run_reproduction(target, promote=True, verify=True)
+    assert refreshed["status"] == "verified"
+    _commit(target, "refresh verified")
+    assert "run-provenance" not in _checks(target, strict=True)
+    assert "reproduction-unverified" not in _checks(target, strict=True)
+
+    (target / "scripts/pipeline.py").write_text(PIPELINE + "# follow-up edit\n", encoding="utf-8")
+    _commit(target, "edit pipeline")
+    stale_finding = _finding(target, "run-provenance", strict=True)
+    assert "squash or rebase" not in str(stale_finding["message"])
+    assert stale_finding["evidence"] == "evidence/<component>/runs/"
+
+
+def test_missing_commit_object_and_rebase_merge_trigger_diagnostic(tmp_path: Path) -> None:
+    target = _project(tmp_path)
+    rel_record, _ = _verified_feature_branch(target)
+    _git(target, "checkout", "main")
+    (target / "README.md").write_text("base update\n", encoding="utf-8")
+    _commit(target, "advance main")
+    _git(target, "checkout", "feature")
+    _git(target, "rebase", "main")
+    _git(target, "checkout", "main")
+    _git(target, "merge", "--ff-only", "feature")
+
+    finding = _finding(target, "run-provenance", strict=True)
+    assert finding["priority"] == "P1"
+    assert finding["evidence"] == rel_record
+    assert "squash or rebase" in str(finding["message"])
+
+    # Simulate a fresh clone after GitHub squash merge where the recorded SHA is absent from .git.
+    record_path = target / rel_record
+    payload = json.loads(record_path.read_text(encoding="utf-8"))
+    missing_sha = "f" * 40
+    payload["git_commit"] = missing_sha
+    record_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    _commit(target, "missing commit sha")
+
+    missing_finding = _finding(target, "run-provenance", strict=True)
+    assert missing_finding["priority"] == "P1"
+    assert missing_sha[:12] in str(missing_finding["message"])
+    assert "squash or rebase" in str(missing_finding["message"])
+
+
+def test_unrelated_stale_or_corrupt_records_do_not_trigger_squash_merge_hint(
+    tmp_path: Path,
+) -> None:
+    target = _project(tmp_path)
+    _material(target)
+    _git_baseline(target)
+    project_tool.run_reproduction(target, promote=True)
+    _commit(target, "reference")
+    verified = project_tool.run_reproduction(target, promote=True, verify=True)
+    record_path = Path(verified["promoted_record"])
+    _commit(target, "verified")
+
+    # Tampered output on the same branch is not a history rewrite.
+    result_file = target / "data/processed/analysis/result.txt"
+    result_file.write_text("tampered\n", encoding="utf-8")
+    tampered = _finding(target, "run-provenance", strict=True)
+    assert "squash or rebase" not in str(tampered["message"])
+    result_file.write_text("result\n", encoding="utf-8")
+
+    # Code change on the same branch is an ancestor change, not a squash merge.
+    (target / "scripts/pipeline.py").write_text(PIPELINE + "# edit\n", encoding="utf-8")
+    _commit(target, "code edit")
+    changed = _finding(target, "run-provenance", strict=True)
+    assert "squash or rebase" not in str(changed["message"])
+
+    # Schema v1, corrupt JSON, and mismatched config fingerprint never trigger the hint even with
+    # a non-ancestor commit SHA.
+    for mutate in (
+        lambda data: data | {"schema_version": 1, "git_commit": "a" * 40},
+        lambda data: data | {"config_fingerprint": "b" * 64, "git_commit": "a" * 40},
+    ):
+        original = json.loads(record_path.read_text(encoding="utf-8"))
+        for old in (target / "evidence/analysis/runs").glob("*.json"):
+            old.unlink()
+        record_path.write_text(json.dumps(mutate(original)) + "\n", encoding="utf-8")
+        finding = _finding(target, "run-provenance", strict=True)
+        assert "squash or rebase" not in str(finding["message"])
+
+    record_path.write_text("{}\n", encoding="utf-8")
+    corrupt = _finding(target, "run-provenance", strict=True)
+    assert "squash or rebase" not in str(corrupt["message"])
+
+
+def test_newer_run_on_main_does_not_hide_older_squash_merged_feature_run(tmp_path: Path) -> None:
+    target = _project(tmp_path)
+    _material(target)
+    _git_baseline(target)
+
+    # Feature branch runs and promotes first (earlier filename timestamp).
+    _git(target, "checkout", "-b", "feature")
+    (target / "scripts/helper.py").write_text("VALUE = 1\n", encoding="utf-8")
+    _commit(target, "feature work")
+    project_tool.run_reproduction(target, promote=True)
+    _commit(target, "feature reference")
+    verified_feature = project_tool.run_reproduction(target, promote=True, verify=True)
+    assert verified_feature["status"] == "verified"
+    _commit(target, "feature verified")
+    feature_record = Path(verified_feature["promoted_record"]).relative_to(target).as_posix()
+    feature_commit = str(verified_feature["provenance"]["git_commit"])
+
+    # Meanwhile main runs and promotes later (newer filename timestamp).
+    _git(target, "checkout", "main")
+    (target / "README.md").write_text("main update\n", encoding="utf-8")
+    _commit(target, "main update")
+    project_tool.run_reproduction(target, promote=True)
+    _commit(target, "main reference")
+    verified_main = project_tool.run_reproduction(target, promote=True, verify=True)
+    assert verified_main["status"] == "verified"
+    _commit(target, "main verified")
+
+    # Squash-merging feature onto main brings in feature_record after main's run.
+    _git(target, "merge", "--squash", "feature")
+    _git(target, "commit", "-m", "Squash feature")
+
+    finding = _finding(target, "run-provenance", strict=True)
+    assert finding["priority"] == "P1"
+    assert finding["evidence"] == feature_record
+    assert feature_commit[:12] in str(finding["message"])
+    assert "squash or rebase" in str(finding["message"])
+
+    rerun = project_tool.run_reproduction(target, verify=True)
+    assert rerun["status"] == "command-succeeded"
+    reason = str(rerun["provenance"]["verification"]["reason"])
+    assert feature_record in reason
+    assert feature_commit[:12] in reason
+    assert "squash or rebase" in reason
+
+    # Even in non-strict audit with only .cache/runs/ records, a newer cached run on main must
+    # not suppress the diagnostic for an older cached feature-branch run.
+    Path(rerun["record"]).unlink()
+    for durable in (target / "evidence/analysis/runs").glob("*.json"):
+        durable.unlink()
+    non_strict = _finding(target, "run-provenance", strict=False)
+    assert feature_commit[:12] in str(non_strict["message"])
+    assert "squash or rebase" in str(non_strict["message"])

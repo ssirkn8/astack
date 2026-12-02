@@ -478,26 +478,30 @@ def _reproduction_output_allowed(root: Path, relative: str, config: dict[str, An
     return not classification["problem"] and component is not None and component in declared
 
 
-def _record_matches_state(
+def _record_state_status(
     root: Path,
     record: object,
     config: dict[str, Any],
     *,
     expected_outputs: list[str] | None = None,
-) -> bool:
-    """Return whether a run record describes the current committed inputs and configuration."""
-    try:
-        current = _reproduction_state(root)
-    except RuntimeError:
-        return False
+    current_state: dict[str, Any] | None = None,
+) -> str:
+    """Return 'matched', 'ancestor-changed', 'commit-not-in-history', or 'mismatch'."""
+    if current_state is None:
+        try:
+            current = _reproduction_state(root)
+        except RuntimeError:
+            return "mismatch"
+    else:
+        current = current_state
     if not isinstance(record, dict) or record.get("schema_version") != RUN_RECORD_SCHEMA_VERSION:
-        return False
+        return "mismatch"
     expected_command = _reproduction_command(root, config)
     if record.get("command") != expected_command:
-        return False
+        return "mismatch"
     expected_engine = _reproduction_engine(root, config)
     if record.get("engine", expected_engine) != expected_engine:
-        return False
+        return "mismatch"
     required = {
         "git_commit",
         "sources_manifest_fingerprint",
@@ -508,45 +512,123 @@ def _record_matches_state(
         "workflow_version",
     }
     if any(not record.get(field) for field in required):
-        return False
+        return "mismatch"
     recorded_commit = str(record["git_commit"])
     if not re.fullmatch(r"[0-9a-f]{40,64}", recorded_commit):
-        return False
+        return "mismatch"
     for field in ("sources_manifest_fingerprint", "config_fingerprint", "lockfile_fingerprint"):
         if not re.fullmatch(r"[0-9a-f]{64}", str(record[field])):
-            return False
+            return "mismatch"
     inputs = record.get("inputs")
     if not isinstance(inputs, dict) or not re.fullmatch(r"[0-9a-f]{64}", str(inputs.get("sha256"))):
-        return False
+        return "mismatch"
     for field, value in current.items():
         if field != "git_commit" and record.get(field) != value:
-            return False
+            return "mismatch"
     if not isinstance(record.get("outputs"), dict) or not record["outputs"]:
-        return False
+        return "mismatch"
     if expected_outputs is not None and set(record["outputs"]) != set(expected_outputs):
-        return False
+        return "mismatch"
     verification = record.get("verification")
     if not isinstance(verification, dict) or verification.get("status") not in (
         "verified",
         "unverified",
     ):
-        return False
+        return "mismatch"
     if recorded_commit == current["git_commit"]:
-        return True
+        return "matched"
     ancestor = _run(["git", "merge-base", "--is-ancestor", recorded_commit, "HEAD"], cwd=root)
     if ancestor.returncode != 0:
-        return False
+        return "commit-not-in-history"
     changed = _run(["git", "diff", "--name-only", f"{recorded_commit}..HEAD"], cwd=root)
     if changed.returncode != 0:
-        return False
-    return all(
-        (
-            relative.startswith("reports/qa/runs/")
-            or (relative.startswith("evidence/") and "/runs/" in relative)
+        return "ancestor-changed"
+    return (
+        "matched"
+        if all(
+            (
+                relative.startswith("reports/qa/runs/")
+                or (relative.startswith("evidence/") and "/runs/" in relative)
+            )
+            for relative in changed.stdout.splitlines()
+            if relative
         )
-        for relative in changed.stdout.splitlines()
-        if relative
+        else "ancestor-changed"
     )
+
+
+def _record_matches_state(
+    root: Path,
+    record: object,
+    config: dict[str, Any],
+    *,
+    expected_outputs: list[str] | None = None,
+) -> bool:
+    """Return whether a run record describes the current committed inputs and configuration."""
+    return (
+        _record_state_status(root, record, config, expected_outputs=expected_outputs) == "matched"
+    )
+
+
+def _record_superseded_by_ancestor(
+    root: Path,
+    path: Path,
+    ancestor_commits: list[str],
+) -> bool:
+    """Return whether an ancestor-branch run happened after this committed record existed."""
+    if not ancestor_commits:
+        return False
+    rel_path = path.relative_to(root).as_posix()
+    head_blob = _run(["git", "rev-parse", "--verify", f"HEAD:{rel_path}"], cwd=root)
+    if head_blob.returncode != 0:
+        return False
+    expected_blob = head_blob.stdout.strip()
+    for commit in dict.fromkeys(ancestor_commits):
+        prior_blob = _run(["git", "rev-parse", "--verify", f"{commit}:{rel_path}"], cwd=root)
+        if prior_blob.returncode == 0 and prior_blob.stdout.strip() == expected_blob:
+            return True
+    return False
+
+
+def _non_ancestor_run_record(
+    root: Path,
+    paths: list[Path],
+    config: dict[str, Any],
+    *,
+    expected_outputs: list[str] | None = None,
+) -> tuple[Path, dict[str, Any]] | None:
+    """Return the newest unsuperseded run record matching current inputs/config except ancestry.
+
+    A record is superseded only if a run on HEAD's ancestry executed from a commit whose Git tree
+    already contained that exact record, so an older run on main never hides a squash-merged one.
+    """
+    if not paths:
+        return None
+    try:
+        current = _reproduction_state(root)
+    except RuntimeError:
+        return None
+    non_ancestors: list[tuple[Path, dict[str, Any]]] = []
+    ancestor_commits: list[str] = []
+    for path in sorted(paths, key=lambda item: (item.name, item.as_posix()), reverse=True):
+        record = _load_run_record(path)
+        if record is None:
+            continue
+        status = _record_state_status(
+            root,
+            record,
+            config,
+            expected_outputs=expected_outputs,
+            current_state=current,
+        )
+        if status == "commit-not-in-history":
+            non_ancestors.append((path, record))
+        elif status in {"matched", "ancestor-changed"}:
+            ancestor_commits.append(str(record["git_commit"]))
+    for path, record in non_ancestors:
+        if not _record_superseded_by_ancestor(root, path, ancestor_commits):
+            return path, record
+    return None
 
 
 def _load_run_record(path: Path) -> dict[str, Any] | None:
@@ -741,8 +823,25 @@ def _compare_outputs(
     config: dict[str, Any],
     outputs: dict[str, dict[str, str]],
     reference: tuple[Path, dict[str, Any]] | None,
+    *,
+    non_ancestor_reference: tuple[Path, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     if reference is None:
+        if non_ancestor_reference is not None:
+            stale_path, stale_record = non_ancestor_reference
+            rel_path = stale_path.relative_to(root).as_posix()
+            short_commit = str(stale_record["git_commit"])[:12]
+            return {
+                "status": "unverified",
+                "reason": (
+                    f"no promoted reference record matches the current state: {rel_path} "
+                    f"recorded commit {short_commit}, which is not in HEAD's history "
+                    "(for example after a squash or rebase merge, which replaces branch commits). "
+                    "Use regular merge commits to keep branch run records valid on an unchanged "
+                    "base. Run `just reproduce --promote`, commit the record, then run "
+                    "`just reproduce --promote --verify` and commit the verified record."
+                ),
+            }
         return {
             "status": "unverified",
             "reason": (
@@ -1975,7 +2074,23 @@ def _run_reproduction(root: Path, *, promote: bool, verify: bool) -> dict[str, A
                     "Make the pipeline regenerate it or remove the stale copy."
                 )
         outputs[relative] = digest
-    verification = _compare_outputs(root, config, outputs, reference)
+    non_ancestor_reference = (
+        _non_ancestor_run_record(
+            root,
+            list(durable_root.glob("*.json")),
+            config,
+            expected_outputs=declared_outputs,
+        )
+        if reference is None
+        else None
+    )
+    verification = _compare_outputs(
+        root,
+        config,
+        outputs,
+        reference,
+        non_ancestor_reference=non_ancestor_reference,
+    )
     environment_fingerprint = hashlib.sha256(
         json.dumps(environment, sort_keys=True).encode()
     ).hexdigest()

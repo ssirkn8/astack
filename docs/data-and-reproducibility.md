@@ -129,6 +129,8 @@ just reproduce --verify
 
 A rerun is marked `verified` only when every declared output matches the promoted reference by SHA-256 digest or passes a declared tolerance check. Any difference produces `mismatch`, fails the command, and is never promoted. Strict `just ship-ready` requires a `verified` run record matching the current commit and files on disk.
 
+**PR merge method.** Run records and code-review diffs require the recorded commit to remain an ancestor of `HEAD`. Merge PRs with regular merge commits (not squash or rebase merges) so verified branch run records stay valid when merging onto an unchanged base and review diffs keep their history. Because `full-send` follows the repository's configured merge method, allow merge commits in GitHub repository settings (and optionally disallow squash and rebase merges). If a squash or rebase merge replaces a recorded commit, `just ship-ready` and `just reproduce` flag the missing ancestor. Refresh the record on the merged branch with `just reproduce --promote`, commit it, then run `just reproduce --promote --verify` and commit the verified record. (Squash merging in [Maintainer releases](maintainer-releases.md) applies only to maintaining astack itself, not to generated projects.)
+
 ## DVC staleness and per-stage dependency checks
 
 In a DVC project, `just outputs` (`astack run outputs`) labels every output `current`, `outdated`, `missing`, or `unknown` along with the reason.

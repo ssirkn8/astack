@@ -29,6 +29,10 @@ This project uses astack. Put your own rules here. astack upgrades never change 
   `.opencode/skills/source-comments/SKILL.md`. Straightforward code may need no new comments.
 - Never merge, publish, or run `dvc push` unless a person explicitly asks. `full-stop` prepares a
   PR and stops. `full-send` may merge, so use it only when asked by name.
+- Merge PRs with regular merge commits (not squash or rebase merges) so branch run records and
+  code-review diffs stay in history. `full-send` follows the repository's configured merge method,
+  so allow merge commits in GitHub settings (and optionally disallow squash and rebase merges) when
+  using verified runs.
 - Public release uses a clean allowlisted export (`publish-public`), never this repository's history.
 
 ## Data
