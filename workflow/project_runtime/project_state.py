@@ -864,6 +864,7 @@ def _check_project_state(
     reproduction = _reproduction_config(config)
     engine = _reproduction_engine(root, config)
     reproduction_component = reproduction.get("component")
+    dvc_pipeline: tuple[list[str], list[str]] | None = None
     if engine not in REPRODUCTION_ENGINES:
         findings.append(
             _finding(
@@ -895,7 +896,8 @@ def _check_project_state(
                     ".astack/project.toml",
                 )
             )
-        pipeline_outputs, pipeline_errors = _dvc_pipeline_outputs(root)
+        dvc_pipeline = _dvc_pipeline_outputs(root)
+        pipeline_outputs, pipeline_errors = dvc_pipeline
         for error in pipeline_errors:
             findings.append(
                 _finding(
@@ -1013,7 +1015,7 @@ def _check_project_state(
             )
         else:
             run_records.extend(evidence_runs.glob("*.json"))
-    _, output_errors = _reproduction_outputs(root, config)
+    declared_outputs, output_errors = _reproduction_outputs(root, config, dvc_pipeline=dvc_pipeline)
     for error in output_errors:
         findings.append(
             _finding(
@@ -1027,9 +1029,14 @@ def _check_project_state(
                 error,
             )
         )
+    expected_outputs = None if output_errors else declared_outputs
     record_paths = run_records if require_durable_evidence else routine_records + run_records
-    if any(_valid_run_record(root, path, config) for path in record_paths) and not any(
-        _verified_run_record(root, path, config) for path in record_paths
+    if any(
+        _valid_run_record(root, path, config, expected_outputs=expected_outputs)
+        for path in record_paths
+    ) and not any(
+        _verified_run_record(root, path, config, expected_outputs=expected_outputs)
+        for path in record_paths
     ):
         findings.append(
             _finding(
@@ -1043,7 +1050,10 @@ def _check_project_state(
                 "run `just reproduce --promote` again after committing the reference record",
             )
         )
-    if not any(_valid_run_record(root, path, config) for path in record_paths):
+    if not any(
+        _valid_run_record(root, path, config, expected_outputs=expected_outputs)
+        for path in record_paths
+    ):
         findings.append(
             _finding(
                 "P1",

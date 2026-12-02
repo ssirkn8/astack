@@ -52,7 +52,7 @@ from .common import (
     yaml,
 )
 from .dependency_check import _ignored_by_project, check_ignore_patterns, run_checked_dvc_stages
-from .pipeline import _ensure_dvc_cache, _read_dvc_config_value, _safe_pipeline_path
+from .pipeline import _dvc_pipeline, _ensure_dvc_cache, _read_dvc_config_value, _safe_pipeline_path
 from .sources import in_place_inputs_identity, in_place_root_environment
 from .validation import (
     _classify_output_path,
@@ -79,13 +79,44 @@ def _reproduction_engine(root: Path, config: dict[str, Any]) -> str:
     return "command"
 
 
-def _dvc_entry_path(entry: object) -> object:
-    """A dvc.yaml output is a path, or a one-key map from the path to options like cache."""
+def _dvc_entry_paths(entry: object) -> list[object]:
+    """Return output paths from a dvc.yaml string or path-keyed mapping entry."""
     if not isinstance(entry, dict):
-        return entry
-    if "path" in entry:
-        return entry["path"]
-    return next(iter(entry)) if len(entry) == 1 else None
+        return [entry]
+    if "path" in entry and not isinstance(entry["path"], dict) and entry["path"] is not None:
+        return [entry["path"]]
+    return list(entry) if entry else [None]
+
+
+def _dvc_expanded_pipeline_outputs(root: Path) -> tuple[list[str], list[str]]:
+    pipeline, problem = _dvc_pipeline(root, read_only=True, stages_only=True)
+    if pipeline is None:
+        return [], [f"could not expand DVC stages: {problem}"]
+    stages = pipeline["stages"]
+    if not stages:
+        return [], ["dvc.yaml must declare at least one stage"]
+    outputs: list[str] = []
+    errors: list[str] = []
+    for stage in stages:
+        if not isinstance(stage, dict) or not isinstance(stage.get("outs"), list):
+            errors.append("DVC returned an unexpected stage definition")
+            continue
+        stage_name = str(stage.get("name") or "<unknown>")
+        for out in stage["outs"]:
+            if not isinstance(out, dict):
+                errors.append(f"stage {stage_name!r} has an invalid output definition")
+                continue
+            raw_path = out.get("path")
+            relative = (
+                _safe_pipeline_path(raw_path)
+                if isinstance(raw_path, str) and raw_path == raw_path.strip()
+                else None
+            )
+            if relative is None or relative != raw_path:
+                errors.append(f"stage {stage_name!r} has an unsafe outs path")
+            else:
+                outputs.append(relative)
+    return sorted(set(outputs)), errors
 
 
 def _dvc_pipeline_outputs(root: Path) -> tuple[list[str], list[str]]:
@@ -105,24 +136,47 @@ def _dvc_pipeline_outputs(root: Path) -> tuple[list[str], list[str]]:
         return [], ["dvc.yaml must declare at least one stage"]
     outputs: list[str] = []
     errors: list[str] = []
+    needs_expansion = False
     for stage_name, stage in stages.items():
         if not isinstance(stage_name, str) or not isinstance(stage, dict):
             errors.append("stage names and definitions must be mappings")
             continue
+        # foreach, matrix, wdir, and ${...} templates cannot be expanded reliably from raw YAML;
+        # ask DVC itself so every generated stage output is checked and never silently skipped.
+        if (
+            "foreach" in stage
+            or "matrix" in stage
+            or "do" in stage
+            or stage.get("wdir") not in (None, "", ".")
+        ):
+            needs_expansion = True
+            continue
         for field in DVC_PIPELINE_FIELDS:
             entries = stage.get(field, [])
             if isinstance(entries, dict):
+                if any(isinstance(key, str) and "${" in key for key in entries):
+                    needs_expansion = True
+                    continue
                 entries = list(entries.values())
             if not isinstance(entries, list):
                 errors.append(f"stage {stage_name!r} field {field!r} must be a list")
                 continue
             for entry in entries:
-                candidate = _dvc_entry_path(entry)
-                relative = _safe_pipeline_path(candidate)
-                if relative is None:
-                    errors.append(f"stage {stage_name!r} has an unsafe {field} path")
-                else:
-                    outputs.append(relative)
+                for candidate in _dvc_entry_paths(entry):
+                    if isinstance(candidate, str) and "${" in candidate:
+                        needs_expansion = True
+                        continue
+                    relative = (
+                        _safe_pipeline_path(candidate)
+                        if isinstance(candidate, str) and candidate == candidate.strip()
+                        else None
+                    )
+                    if relative is None:
+                        errors.append(f"stage {stage_name!r} has an unsafe {field} path")
+                    else:
+                        outputs.append(relative)
+    if needs_expansion and not errors:
+        return _dvc_expanded_pipeline_outputs(root)
     return sorted(set(outputs)), errors
 
 
@@ -424,7 +478,13 @@ def _reproduction_output_allowed(root: Path, relative: str, config: dict[str, An
     return not classification["problem"] and component is not None and component in declared
 
 
-def _record_matches_state(root: Path, record: object, config: dict[str, Any]) -> bool:
+def _record_matches_state(
+    root: Path,
+    record: object,
+    config: dict[str, Any],
+    *,
+    expected_outputs: list[str] | None = None,
+) -> bool:
     """Return whether a run record describes the current committed inputs and configuration."""
     try:
         current = _reproduction_state(root)
@@ -462,6 +522,8 @@ def _record_matches_state(root: Path, record: object, config: dict[str, Any]) ->
         if field != "git_commit" and record.get(field) != value:
             return False
     if not isinstance(record.get("outputs"), dict) or not record["outputs"]:
+        return False
+    if expected_outputs is not None and set(record["outputs"]) != set(expected_outputs):
         return False
     verification = record.get("verification")
     if not isinstance(verification, dict) or verification.get("status") not in (
@@ -510,18 +572,32 @@ def _outputs_match_record(root: Path, record: dict[str, Any]) -> bool:
         return False
 
 
-def _valid_run_record(root: Path, path: Path, config: dict[str, Any]) -> bool:
+def _valid_run_record(
+    root: Path,
+    path: Path,
+    config: dict[str, Any],
+    *,
+    expected_outputs: list[str] | None = None,
+) -> bool:
     record = _load_run_record(path)
     return (
         record is not None
-        and _record_matches_state(root, record, config)
+        and _record_matches_state(root, record, config, expected_outputs=expected_outputs)
         and _outputs_match_record(root, record)
     )
 
 
-def _verified_run_record(root: Path, path: Path, config: dict[str, Any]) -> bool:
+def _verified_run_record(
+    root: Path,
+    path: Path,
+    config: dict[str, Any],
+    *,
+    expected_outputs: list[str] | None = None,
+) -> bool:
     record = _load_run_record(path)
-    if record is None or not _valid_run_record(root, path, config):
+    if record is None or not _valid_run_record(
+        root, path, config, expected_outputs=expected_outputs
+    ):
         return False
     verification = record["verification"]
     reference = verification.get("reference")
@@ -537,15 +613,22 @@ def _verified_run_record(root: Path, path: Path, config: dict[str, Any]) -> bool
         return False
     # The reference must itself still be a valid promoted record for this state.
     reference_record = _load_run_record(reference_path)
-    return reference_record is not None and _record_matches_state(root, reference_record, config)
+    return reference_record is not None and _record_matches_state(
+        root, reference_record, config, expected_outputs=expected_outputs
+    )
 
 
-def _reproduction_outputs(root: Path, config: dict[str, Any]) -> tuple[list[str], list[str]]:
+def _reproduction_outputs(
+    root: Path,
+    config: dict[str, Any],
+    *,
+    dvc_pipeline: tuple[list[str], list[str]] | None = None,
+) -> tuple[list[str], list[str]]:
     """Return declared reproduction outputs and configuration errors."""
     reproduction = _reproduction_config(config)
     declared = reproduction.get("outputs")
     if declared is None and _reproduction_engine(root, config) == "dvc":
-        declared, errors = _dvc_pipeline_outputs(root)
+        declared, errors = _dvc_pipeline_outputs(root) if dvc_pipeline is None else dvc_pipeline
         if errors:
             return [], errors
     if not isinstance(declared, list) or not declared:
@@ -555,7 +638,11 @@ def _reproduction_outputs(root: Path, config: dict[str, Any]) -> tuple[list[str]
     outputs: list[str] = []
     errors = []
     for value in declared:
-        relative = _safe_pipeline_path(value)
+        relative = (
+            _safe_pipeline_path(value)
+            if isinstance(value, str) and value == value.strip()
+            else None
+        )
         if relative is None or not _reproduction_output_allowed(root, relative, config):
             errors.append(f"reproduction output is unsafe or not an allowed output path: {value}")
         elif _classify_output_path(relative)["lifecycle"] in {"raw", "routine", "scratch"}:
@@ -631,13 +718,20 @@ def _output_tree_sha256(directory: Path) -> str:
 
 
 def _reference_record(
-    root: Path, config: dict[str, Any], component_layout: bool, component: object
+    root: Path,
+    config: dict[str, Any],
+    component_layout: bool,
+    component: object,
+    *,
+    expected_outputs: list[str] | None = None,
 ) -> tuple[Path, dict[str, Any]] | None:
     """Return the most recent promoted record that describes the current state."""
     durable = _durable_record_root(root, component_layout, component)
     for path in sorted(durable.glob("*.json"), reverse=True):
         record = _load_run_record(path)
-        if record is not None and _record_matches_state(root, record, config):
+        if record is not None and _record_matches_state(
+            root, record, config, expected_outputs=expected_outputs
+        ):
             return path, record
     return None
 
@@ -1784,13 +1878,24 @@ def _run_reproduction(root: Path, *, promote: bool, verify: bool) -> dict[str, A
         raise RuntimeError("Material analysis requires a declared reproduction.component")
     record_root = _run_record_root(root, component)
     durable_root = _durable_record_root(root, component_layout, component)
+    dvc_pipeline: tuple[list[str], list[str]] | None = None
     if engine == "dvc":
-        _, pipeline_errors = _dvc_pipeline_outputs(root)
+        dvc_pipeline = _dvc_pipeline_outputs(root)
+        pipeline_outputs, pipeline_errors = dvc_pipeline
         if pipeline_errors:
             raise RuntimeError("Invalid DVC pipeline: " + "; ".join(pipeline_errors))
+        disallowed = [
+            output
+            for output in pipeline_outputs
+            if not _reproduction_output_allowed(root, output, config)
+        ]
+        if disallowed:
+            raise RuntimeError(
+                "DVC pipeline outputs must use an allowed output path: " + ", ".join(disallowed)
+            )
         _ensure_dvc_cache(root)
     seed = _random_seed(config)
-    declared_outputs, output_errors = _reproduction_outputs(root, config)
+    declared_outputs, output_errors = _reproduction_outputs(root, config, dvc_pipeline=dvc_pipeline)
     if output_errors:
         raise RuntimeError(
             "Reproduction requires declared outputs; declare reproduction.outputs: "
@@ -1799,7 +1904,9 @@ def _run_reproduction(root: Path, *, promote: bool, verify: bool) -> dict[str, A
     status = _run(["git", "status", "--porcelain", "--untracked-files=normal"], cwd=root)
     if status.returncode != 0 or status.stdout.strip():
         raise RuntimeError("Reproduction requires a clean Git worktree")
-    reference = _reference_record(root, config, component_layout, component)
+    reference = _reference_record(
+        root, config, component_layout, component, expected_outputs=declared_outputs
+    )
     executed = list(command)
     if engine == "dvc" and reference is not None:
         # A verification run must recompute stages instead of reusing cached outputs.
