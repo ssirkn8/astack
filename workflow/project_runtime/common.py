@@ -1287,7 +1287,7 @@ DERIVED_LIFECYCLES = frozenset(
     }
 )
 # Code that changes results but is not reviewed line by line, so it never resets a review.
-UNREVIEWED_CODE = frozenset({"uv.lock"})
+UNREVIEWED_CODE = frozenset({"uv.lock", ".python-version"})
 # Data, not code: these never count toward a component's reviewed code.
 NOT_CODE_LIFECYCLES = frozenset({"raw", "manual", *DERIVED_LIFECYCLES})
 MACHINE_OUTPUT_SUFFIXES = {

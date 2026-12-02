@@ -677,3 +677,102 @@ def test_real_dvc_foreach_and_matrix_unsafe_and_raw_outputs_fail(
         item["check"] == "dvc-pipeline" and "bad_escape@a" in item["evidence"]
         for item in audit_result["findings"]
     )
+
+
+@skip_without_dvc
+def test_scaffolded_dvcignore_skips_bytecode_while_python_version_tracks_staleness(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from astack.scaffold import create_project
+
+    target = tmp_path / "study"
+    create_project(
+        target,
+        project_name="Study",
+        package_name="study",
+        description="Verify scaffolded DVC ignore and environment deps.",
+        intended_use="Test bytecode ignore and Python version tracking.",
+        tools=["dvc"],
+        lock=False,
+    )
+    (target / "uv.lock").write_text("version = 1\n", encoding="utf-8")
+    (target / "scripts/build.py").write_text(
+        "from pathlib import Path\n"
+        "from study import __name__ as pkg\n"
+        "out = Path('data/processed/analysis/out.txt')\n"
+        "out.parent.mkdir(parents=True, exist_ok=True)\n"
+        "out.write_text(f'{pkg}\\n', encoding='utf-8')\n",
+        encoding="utf-8",
+    )
+    (target / "dvc.yaml").write_text(
+        "stages:\n"
+        "  build:\n"
+        "    cmd: python scripts/build.py\n"
+        "    deps:\n"
+        "      - src/study\n"
+        "      - scripts/build.py\n"
+        "      - uv.lock\n"
+        "      - .python-version\n"
+        "    outs:\n"
+        "      - data/processed/analysis/out.txt:\n"
+        "          cache: false\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("DVC_NO_ANALYTICS", "1")
+    monkeypatch.setenv("DVC_NO_UPDATER", "1")
+    subprocess.run(["git", "init", "-q"], cwd=target, check=True)
+
+    original = project_tool._run
+
+    def run(
+        args: list[str],
+        *,
+        cwd: Path,
+        input_text: str | None = None,
+        env: dict[str, str] | None = None,
+        timeout: float | None = None,
+    ) -> subprocess.CompletedProcess[str]:
+        if args[:4] == ["uv", "run", "--locked", "python"]:
+            args = [cast(str, PYTHON), *args[4:]]
+        elif args[:4] == ["uv", "run", "--locked", "dvc"]:
+            args = ["dvc", *args[4:]]
+        return cast(
+            subprocess.CompletedProcess[str],
+            original(args, cwd=cwd, input_text=input_text, env=env, timeout=timeout),
+        )
+
+    monkeypatch.setattr(project_tool, "_run", run)
+
+    env = {**os.environ, "PYTHONPATH": str(target / "src")}
+    subprocess.run(["dvc", "repro", "-f", "-q"], cwd=target, env=env, check=True)
+    _git_baseline(target)
+
+    status = subprocess.run(
+        ["dvc", "status"], cwd=target, check=True, capture_output=True, text=True
+    )
+    assert "Data and pipelines are up to date." in status.stdout
+    assert _labels(target)["data/processed/analysis/out.txt"] == "current"
+
+    cache = target / "src/study/__pycache__"
+    cache.mkdir(exist_ok=True)
+    (cache / "__init__.cpython-312.pyc").write_bytes(b"bytecode")
+    # Non-bytecode sentinel proves the `__pycache__/` rule works independently of `*.py[cod]`.
+    (cache / "sentinel.tmp").write_bytes(b"cache")
+    (target / "src/study/helper.pyc").write_bytes(b"bytecode")
+    (target / "src/study/helper.pyo").write_bytes(b"bytecode")
+    (target / "src/study/helper.pyd").write_bytes(b"bytecode")
+
+    after_bytecode = subprocess.run(
+        ["dvc", "status"], cwd=target, check=True, capture_output=True, text=True
+    )
+    assert "Data and pipelines are up to date." in after_bytecode.stdout
+    assert _labels(target)["data/processed/analysis/out.txt"] == "current"
+
+    (target / ".python-version").write_text("3.13\n", encoding="utf-8")
+    assert _labels(target)["data/processed/analysis/out.txt"] == "outdated"
+
+    (target / ".python-version").write_text("3.12\n", encoding="utf-8")
+    assert _labels(target)["data/processed/analysis/out.txt"] == "current"
+
+    (target / "src/study/__init__.py").write_text("# changed\n", encoding="utf-8")
+    assert _labels(target)["data/processed/analysis/out.txt"] == "outdated"

@@ -1,6 +1,9 @@
 # DVC labels each output current or outdated from the checksums of its stage's deps.
 # A dep left out here cannot make an output outdated, so keep deps coarse: the whole package,
-# the stage's script, its parameters and uv.lock. Narrow them only on purpose.
+# the stage's script, its parameters, uv.lock and .python-version. Narrow them only on purpose.
+# pyproject.toml is left out by default: uv.lock already captures package dependencies, while
+# tracking pyproject.toml would trigger unnecessary stage reruns and review sign-off resets on
+# non-runtime edits (such as ruff, ty or pytest config). Add pyproject.toml explicitly if needed.
 # `cache: false` keeps outputs out of the DVC cache. Pipelines here never store data.
 # Declare every file a stage writes. A stage that reads an undeclared file under evidence/,
 # artifacts/, reports/, data/interim/ or data/processed/ is labeled unknown. `just reproduce` runs
@@ -16,6 +19,7 @@ stages: {}
 #       - scripts/analyze.py
 #       - data/raw
 #       - uv.lock
+#       - .python-version
 #     params:
 #       - params.yaml:
 #     outs:
