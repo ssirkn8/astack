@@ -60,7 +60,7 @@ def _load_validation_session() -> Any:
 ValidationSession = _load_validation_session()
 
 try:
-    from project_policy import (  # type: ignore[import-not-found]
+    from project_policy import (  # type: ignore[import-not-found, ty:import-not-found]
         RELEASE_ENV,
         RISK_LEVELS,
         project_config,
@@ -85,14 +85,14 @@ except ImportError:
     )
 
 try:
-    from diagnostics import (  # type: ignore[import-not-found]
+    from diagnostics import (  # type: ignore[import-not-found, ty:import-not-found]
         load_summary as load_diagnostic_summary,
     )
 except ImportError:
     from astack.diagnostics import load_summary as load_diagnostic_summary
 
 try:
-    from output_contract import (  # type: ignore[import-not-found]
+    from output_contract import (  # type: ignore[import-not-found, ty:import-not-found]
         output_contract_state,
         output_contract_summary,
     )
@@ -100,7 +100,7 @@ except ImportError:
     from astack.output_contract import output_contract_state, output_contract_summary
 
 try:
-    from git_state import (  # type: ignore[import-not-found]
+    from git_state import (  # type: ignore[import-not-found, ty:import-not-found]
         EXTERNAL_ROOT_ENV_PREFIX,
         canonical_checkout,
         data_root,
@@ -124,21 +124,27 @@ except ImportError:
         state_path,
     )
 
-markdown_it: Any
-try:
-    from markdown_it import MarkdownIt as markdown_it_parser
-except ImportError:  # pragma: no cover - report-check reports itself unavailable
-    markdown_it = None
-else:
-    markdown_it = markdown_it_parser
 
-yaml: Any
-try:
-    import yaml as yaml_module
-except ImportError:  # pragma: no cover - reported as an unavailable check
-    yaml = None
-else:
-    yaml = yaml_module
+# Load optional imports through helpers so the concatenated bundle does not narrow module globals
+# to `None | ...` across call sites that already guard unavailability.
+def _load_optional_markdown_it() -> Any:
+    try:
+        from markdown_it import MarkdownIt as markdown_it_parser
+    except ImportError:  # pragma: no cover - report-check reports itself unavailable
+        return None
+    return markdown_it_parser
+
+
+def _load_optional_yaml() -> Any:
+    try:
+        import yaml as yaml_module
+    except ImportError:  # pragma: no cover - reported as an unavailable check
+        return None
+    return yaml_module
+
+
+markdown_it: Any = _load_optional_markdown_it()
+yaml: Any = _load_optional_yaml()
 
 PRIORITY_ORDER = {"P0": 0, "P1": 1, "P2": 2, "P3": 3}
 ALLOWED_SCOPES = {"auto", "workflow", "science", "full", "public-release"}

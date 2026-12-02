@@ -1074,10 +1074,11 @@ def test_inputs_and_parameters_have_visible_headings(demo: Path) -> None:
 
 
 def test_heading_levels_read_apart() -> None:
-    size = {
-        level: float(re.search(r"font-size:([0-9.]+)rem", style).group(1))  # type: ignore[union-attr]
-        for level, style in project_tool.REVIEW_HEADING_STYLES.items()
-    }
+    size: dict[int, float] = {}
+    for level, style in project_tool.REVIEW_HEADING_STYLES.items():
+        match = re.search(r"font-size:([0-9.]+)rem", style)
+        assert match is not None
+        size[level] = float(match.group(1))
     assert size[2] > size[3] > size[4] > size[5]
 
 

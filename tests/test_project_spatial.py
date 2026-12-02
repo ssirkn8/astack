@@ -33,7 +33,7 @@ SPATIAL_RECORD: dict[str, object] = {
 }
 
 
-def _write(target: Path, document: dict[str, object]) -> None:
+def _write(target: Path, document: dict[str, Any]) -> None:
     (target / "data/sources.yml").write_text(
         yaml.safe_dump({"schema_version": 2, "sources": {"landcover": {"title": "x"}}}),
         encoding="utf-8",
@@ -41,8 +41,8 @@ def _write(target: Path, document: dict[str, object]) -> None:
     (target / "data/spatial.yml").write_text(yaml.safe_dump(document), encoding="utf-8")
 
 
-def _document(**changes: object) -> dict[str, object]:
-    document: dict[str, object] = {
+def _document(**changes: object) -> dict[str, Any]:
+    document: dict[str, Any] = {
         "schema_version": 1,
         "validators": [["python", "scripts/validate_spatial.py"]],
         "sources": {"landcover": copy.deepcopy(SPATIAL_RECORD)},
@@ -80,7 +80,7 @@ def test_complete_spatial_evidence_has_no_findings(tmp_path: Path) -> None:
 def test_every_spatial_field_must_be_declared(tmp_path: Path, field: str) -> None:
     target = _project(tmp_path)
     document = _document()
-    del document["sources"]["landcover"][field]  # type: ignore[index]
+    del document["sources"]["landcover"][field]
     _write(target, document)
 
     assert field in _spatial(target)["spatial-metadata"]
@@ -99,7 +99,7 @@ def test_every_spatial_field_must_be_declared(tmp_path: Path, field: str) -> Non
 def test_known_spatial_values_must_be_complete(tmp_path: Path, field: str, value: object) -> None:
     target = _project(tmp_path)
     document = _document()
-    document["outputs"]["data/processed/analysis/landcover.tif"][field] = value  # type: ignore[index]
+    document["outputs"]["data/processed/analysis/landcover.tif"][field] = value
     _write(target, document)
 
     assert field in _spatial(target)["spatial-metadata"]
@@ -108,9 +108,7 @@ def test_known_spatial_values_must_be_complete(tmp_path: Path, field: str, value
 def test_unverified_spatial_evidence_cannot_support_release(tmp_path: Path) -> None:
     target = _project(tmp_path)
     document = _document()
-    document["sources"]["landcover"]["geometry_validity"] = {  # type: ignore[index]
-        "status": "not_yet_verified"
-    }
+    document["sources"]["landcover"]["geometry_validity"] = {"status": "not_yet_verified"}
     _write(target, document)
 
     assert "geometry_validity" in _spatial(target)["spatial-evidence-unresolved"]
@@ -119,7 +117,7 @@ def test_unverified_spatial_evidence_cannot_support_release(tmp_path: Path) -> N
 def test_reprojection_steps_must_name_from_to_and_method(tmp_path: Path) -> None:
     target = _project(tmp_path)
     document = _document()
-    document["sources"]["landcover"]["reprojection"] = [{"from": "EPSG:4326"}]  # type: ignore[index]
+    document["sources"]["landcover"]["reprojection"] = [{"from": "EPSG:4326"}]
     _write(target, document)
 
     assert "reprojection" in _spatial(target)["spatial-metadata"]
@@ -182,7 +180,7 @@ def test_validators_not_run_are_reported(tmp_path: Path) -> None:
 def test_numeric_zero_nodata_is_valid(tmp_path: Path) -> None:
     target = _project(tmp_path)
     document = _document()
-    document["sources"]["landcover"]["nodata"] = _known(0)  # type: ignore[index]
+    document["sources"]["landcover"]["nodata"] = _known(0)
     _write(target, document)
 
     assert _spatial(target) == {}
@@ -191,7 +189,7 @@ def test_numeric_zero_nodata_is_valid(tmp_path: Path) -> None:
 def test_non_string_status_is_a_finding_not_a_crash(tmp_path: Path) -> None:
     target = _project(tmp_path)
     document = _document()
-    document["sources"]["landcover"]["crs"] = {"status": ["known"]}  # type: ignore[index]
+    document["sources"]["landcover"]["crs"] = {"status": ["known"]}
     _write(target, document)
 
     assert "crs" in _spatial(target)["spatial-metadata"]
@@ -228,7 +226,7 @@ def test_malformed_validators_are_findings_and_none_run(
 def test_structured_values_are_checked_in_their_original_types(tmp_path: Path) -> None:
     target = _project(tmp_path)
     document = _document()
-    document["sources"]["landcover"]["crs"] = _known(  # type: ignore[index]
+    document["sources"]["landcover"]["crs"] = _known(
         {"id": {"status": "unknown"}, "axis_order": ["x", "y"], "units": ["metre"]}
     )
     _write(target, document)
@@ -249,7 +247,7 @@ def test_unquoted_yaml_dates_are_accepted(tmp_path: Path) -> None:
 def test_known_nodata_rejects_missing_or_placeholder_values(tmp_path: Path, value: object) -> None:
     target = _project(tmp_path)
     document = _document()
-    document["sources"]["landcover"]["nodata"] = _known(value)  # type: ignore[index]
+    document["sources"]["landcover"]["nodata"] = _known(value)
     _write(target, document)
 
     assert "nodata" in _spatial(target)["spatial-metadata"]

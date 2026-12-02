@@ -6,6 +6,7 @@ import os
 import shutil
 import stat
 from pathlib import Path
+from typing import Any
 
 import pytest
 from project_tool_test_support import _git_baseline, _project, project_tool
@@ -214,8 +215,8 @@ def test_a_failed_copy_leaves_no_partial_raw_file(
     def no_link(source: object, destination: object) -> None:
         raise OSError(18, "Invalid cross-device link")
 
-    def partial(reader: object, writer: object, length: int = 0) -> None:
-        writer.write(b"partial")  # type: ignore[attr-defined]
+    def partial(reader: object, writer: Any, length: int = 0) -> None:
+        writer.write(b"partial")
         raise OSError(28, "No space left on device")
 
     monkeypatch.setattr(os, "link", no_link)
@@ -243,10 +244,10 @@ def test_every_parent_permission_is_restored_and_failures_are_reported(
     one = target / "data/raw/one"
     original_chmod = Path.chmod
 
-    def failing(self: Path, mode: int, *args: object, **kwargs: object) -> None:
+    def failing(self: Path, mode: int, *args: Any, **kwargs: Any) -> None:
         if self == one and not mode & 0o200:
             raise PermissionError("injected restore failure")
-        original_chmod(self, mode, *args, **kwargs)  # type: ignore[arg-type]
+        original_chmod(self, mode, *args, **kwargs)
 
     monkeypatch.setattr(Path, "chmod", failing)
 

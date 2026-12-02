@@ -63,7 +63,7 @@ dev = [
   "pytest>=8.0",
   "pytest-xdist>=3.6",
   "ruff>=0.8",
-  "mypy>=1.10",
+  "ty>=1.0",
   "pre-commit>=4.0",
   "types-PyYAML>=6.0",
   "marimo>=0.20,<1",
@@ -88,27 +88,20 @@ markers = [
   "integration: tests that exercise linked worktrees or other integration-heavy behavior",
 ]
 
-[tool.mypy]
-python_version = "3.12"
-warn_return_any = true
-warn_unused_configs = true
-check_untyped_defs = true
-disallow_untyped_defs = false
-exclude = [
-  "^\\.venv/",
-  "^\\.marimo/",
-  "^\\.quarto/",
-  "^\\.dvc/",
-  "^data/",
-  "^notebooks/",
-  "^reports/",
-  "^tests/fixtures/",
-  "^templates/capabilities/marimo/notebooks/",
-  "^templates/project/notebooks/",
-  "^templates/project/tests/",
-]
+[tool.ty.environment]
+python-version = "3.12"
 
-[[tool.mypy.overrides]]
-# Optional readers for output previews. They may be absent, and some ship no types.
-module = ["numpy", "pyarrow", "pyarrow.*", "rasterio", "xarray"]
-ignore_missing_imports = true
+[tool.ty.src]
+exclude = [
+  ".venv",
+  ".marimo",
+  ".quarto",
+  ".dvc",
+  "data",
+  "notebooks",
+  "reports",
+  "tests/fixtures",
+  "templates/capabilities/marimo/notebooks",
+  "templates/project/notebooks",
+  "templates/project/tests",
+]

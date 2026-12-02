@@ -172,7 +172,10 @@ def _normalize_dvc_section_headers(text: str) -> str:
 def _read_dvc_config_text(text: str, section: str, key: str) -> str | None:
     text = text.removeprefix("\ufeff")
     try:
-        from configobj import ConfigObj, ConfigObjError  # type: ignore[import-not-found]
+        from configobj import (  # type: ignore[import-not-found, ty:import-not-found]
+            ConfigObj,
+            ConfigObjError,
+        )
     except ImportError:
         normalized = _normalize_dvc_section_headers(text)
         parser = configparser.ConfigParser(interpolation=None)

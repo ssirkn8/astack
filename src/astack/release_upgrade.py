@@ -21,7 +21,7 @@ def release_version(tag: str) -> tuple[int, int, int]:
     match = TAG_PATTERN.fullmatch(tag)
     if match is None:
         raise ValueError("Select an exact release tag such as v1.2.1, not main or a moving ref")
-    return tuple(int(value) for value in match.groups())  # type: ignore[return-value]
+    return (int(match.group(1)), int(match.group(2)), int(match.group(3)))
 
 
 def _github_json(endpoint: str) -> dict[str, Any]:

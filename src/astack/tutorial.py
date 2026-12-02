@@ -24,16 +24,12 @@ class TutorialSpec:
     summary: str
     tools: tuple[str, ...]
     dependencies: tuple[str, ...]
-    mypy_overrides: str
+    pyproject_suffix: str
     turn_1_prompt: str
 
 
-INTRO_MYPY_OVERRIDES = """
+INTRO_PYPROJECT_SUFFIX = """
 [tool.uv.workspace]
-
-[[tool.mypy.overrides]]
-module = ["numpy", "pyarrow", "pyarrow.*", "rasterio", "rasterio.*"]
-ignore_missing_imports = true
 """
 
 INTRO_FIXTURES_SCRIPT = '''"""Generate synthetic VIIRS GeoTIFFs and a GeoParquet 1.1 site table."""
@@ -251,7 +247,7 @@ TUTORIALS: dict[str, TutorialSpec] = {
         ),
         tools=("marimo",),
         dependencies=("pyarrow>=15", "rasterio>=1.4", "numpy>=2.0"),
-        mypy_overrides=INTRO_MYPY_OVERRIDES,
+        pyproject_suffix=INTRO_PYPROJECT_SUFFIX,
         turn_1_prompt=INTRO_TURN_1_PROMPT,
     ),
 }
@@ -348,7 +344,7 @@ def _configure_intro_pyproject(target: Path, spec: TutorialSpec) -> None:
     )
     if updated == text:
         raise RuntimeError("Tutorial template pyproject.toml did not match expected layout")
-    pyproject.write_text(updated + spec.mypy_overrides, encoding="utf-8")
+    pyproject.write_text(updated + spec.pyproject_suffix, encoding="utf-8")
 
 
 def create_tutorial(

@@ -756,6 +756,7 @@ def recover_installation(
     lock = _target_path(target, ".astack/install.lock")
     if journal.exists() and not journal.is_file():
         raise ValueError("Interrupted installation journal must be a regular file")
+    record: dict[str, Any]
     if journal.exists():
         record = json.loads(journal.read_text())
     elif lock.exists():
