@@ -38,6 +38,7 @@ packages = ["src/astack"]
 ".agents/skills/takeover" = "astack/assets/.agents/skills/takeover"
 ".agents/skills/to-spec" = "astack/assets/.agents/skills/to-spec"
 ".agents/skills/to-tickets" = "astack/assets/.agents/skills/to-tickets"
+".agents/skills/unslop" = "astack/assets/.agents/skills/unslop"
 "integrations/t3/upstream.lock.json" = "astack/assets/integrations/t3/upstream.lock.json"
 "integrations/t3/licenses" = "astack/assets/integrations/t3/licenses"
 "integrations/t3/PROJECT-GUIDE.md" = "astack/assets/integrations/t3/PROJECT-GUIDE.md"

@@ -21,7 +21,7 @@ def test_stdlib_wrapper_verifies_without_the_package():
         capture_output=True,
         text=True,
     )
-    assert json.loads(result.stdout)["verified_files"] == 24
+    assert json.loads(result.stdout)["verified_files"] == 26
 
 
 def test_pinned_dependency_closure_and_helpers():
@@ -29,6 +29,7 @@ def test_pinned_dependency_closure_and_helpers():
     assert {s["repository"] for s in lock["sources"]} == {
         "https://github.com/t3dotgg/tstack",
         "https://github.com/mattpocock/skills",
+        "https://github.com/cursor/plugins",
     }
     files = skills.payload(ROOT)
     assert {p.split("/")[0] for p in files if p.endswith("/SKILL.md")} == {
@@ -45,11 +46,13 @@ def test_pinned_dependency_closure_and_helpers():
         "grilling",
         "to-spec",
         "to-tickets",
+        "unslop",
     }
     assert files["babysit-pr/scripts/pr-wait"][1]
     for p in [
         ".astack-notices/tstack/LICENSE",
         ".astack-notices/matt-pocock/LICENSE",
+        ".astack-notices/pstack/LICENSE",
     ]:
         assert p in files
 

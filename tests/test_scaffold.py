@@ -363,7 +363,7 @@ def test_installed_wheel_scaffolds_and_upgrades_with_packaged_assets(tmp_path: P
     verified = subprocess.run(
         [str(cli), "skills"], cwd=tmp_path, check=True, capture_output=True, text=True
     )
-    assert json.loads(verified.stdout)["verified_files"] == 24
+    assert json.loads(verified.stdout)["verified_files"] == 26
     skill_destination = tmp_path / "wheel-skills"
     preview = subprocess.run(
         [str(cli), "skills", "--dest", str(skill_destination)],

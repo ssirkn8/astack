@@ -148,7 +148,7 @@ def test_no_lifecycle_skill_command_or_adapter_is_authored_or_generated() -> Non
     assert not Path("workflow/lifecycle_contract.json").exists()
     upstream = json.loads(Path("integrations/t3/upstream.lock.json").read_text(encoding="utf-8"))
     pinned = {skill for source in upstream["sources"] for skill in source["skills"]}
-    assert len(pinned) == 13
+    assert len(pinned) == 14
     for path in Path(".agents/skills").iterdir():
         if path.name in pinned:
             continue
