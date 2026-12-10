@@ -2,7 +2,7 @@
 
 Coding agents move fast, but by default they leave no trail. Raw inputs get edited in place, sources go undocumented, and reported numbers drift from the code that produced them.
 
-astack is a small set of deterministic checks and agent skills for solo developers and small teams building data science and software projects with coding agents, without enterprise bureaucracy. It works in [T3 Code](https://github.com/pingdotgg/t3code) first, and also in Claude Code, Codex, OpenCode, and Pi. It pins proven engineering skills from [tstack](https://github.com/t3dotgg/tstack) and [Matt Pocock](https://github.com/mattpocock/skills), then adds immutable raw data, machine-readable source provenance, reproducible pipeline checks, human code sign-off, and audits that never count missing evidence as a pass. Nothing runs in the background.
+astack is a small set of deterministic checks and agent skills for solo developers and small teams building data science and software projects with coding agents, without enterprise bureaucracy. It works in [T3 Code](https://github.com/pingdotgg/t3code) first, and also in Claude Code, Codex, OpenCode, and Pi. It pins proven engineering skills from [tstack](https://github.com/t3dotgg/tstack), [Matt Pocock](https://github.com/mattpocock/skills), and [pstack](https://github.com/cursor/plugins/tree/main/pstack), then adds immutable raw data, machine-readable source provenance, reproducible pipeline checks, human code sign-off, and audits that never count missing evidence as a pass. Nothing runs in the background.
 
 ## What changes in your agent loop
 
@@ -49,7 +49,7 @@ Design, leakage, uncertainty, and domain fit require a person. The audit separat
 
 ## Shipped skills
 
-astack installs its own workflow skills alongside pinned upstream skills (`full-stop`, `sol-loop`, `grill-me`, `to-spec`, `to-tickets`, and others locked to exact commits and checksums) into the folders each agent reads (`.agents/`, `.claude/`, and `.opencode/`).
+astack installs its own workflow skills alongside pinned upstream skills (`full-stop`, `sol-loop`, `grill-me`, `to-spec`, `to-tickets`, `unslop`, and others locked to exact commits and checksums) into the folders each agent reads (`.agents/`, `.claude/`, and `.opencode/`).
 
 | Skill | What it does |
 | --- | --- |

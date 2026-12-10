@@ -62,7 +62,7 @@ def _assert_delivered(project: Path) -> None:
 
 def test_skill_count_comes_from_the_lock(tmp_path: Path) -> None:
     names = upstream_skills.skill_names(ROOT)
-    assert len(names) == 13 and "grilling" in names and "full-stop" in names
+    assert len(names) == 14 and "grilling" in names and "full-stop" in names and "unslop" in names
     assert upstream_skills.install(ROOT, tmp_path)["skills"] == len(names)
 
 

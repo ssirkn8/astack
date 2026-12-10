@@ -173,6 +173,27 @@
           "upstream_path": "LICENSE"
         }
       ]
+    },
+    {
+      "repository": "https://github.com/cursor/plugins",
+      "commit": "2f87c854fe3e2fcda44ca86b46ede35aad3c46b7",
+      "skills": [
+        "unslop"
+      ],
+      "files": [
+        {
+          "path": ".agents/skills/unslop/SKILL.md",
+          "sha256": "2b823fd069e031c1420180be8e0d4f5e2fd25bf2c428049e5c835c59a489b5e0",
+          "executable": false,
+          "upstream_path": "pstack/skills/unslop/SKILL.md"
+        },
+        {
+          "path": "integrations/t3/licenses/pstack/LICENSE",
+          "sha256": "bc957ca6bee02792566a1a028d105e02e247c6e77cf057061674273da77b200e",
+          "executable": false,
+          "upstream_path": "pstack/LICENSE"
+        }
+      ]
     }
   ]
 }
