@@ -44,11 +44,14 @@ scientific definitions into new per-analysis contracts. Missing evidence is not 
    `reports/figures/<component>/` and embed it. A figure drawn by running a `.qmd` code cell
    is not a file, so the check can't see it.
    For diagrams, figures, captions, and tables, follow `.opencode/skills/research-visuals/SKILL.md`.
+   Keep figure and table captions short and self-contained, and link any quoted caption numbers to
+   the stage's script-generated metadata JSON under `evidence/<component>/` rather than writing
+   long build notes in the caption or hand-maintained metadata under `reports/`.
    A full report with external or multiple sources gets a compact source table in Data and
    provenance, a provenance appendix, and a methods diagram where the workflow benefits from one.
    A new or materially redesigned methodology diagram waits for the owner's choice among prototypes.
    Omit what has no meaningful role, and say why in one line when a full report omits one of them.
-4. Keep machine QA and provenance in `evidence/<component>/`, generated diagnostics in `artifacts/<component>/`, and human-facing figures and tables in `reports/figures/<component>/` and `reports/tables/<component>/`.
+4. Keep machine QA, provenance, and script-generated figure or table metadata JSON in `evidence/<component>/`, generated diagnostics in `artifacts/<component>/`, and human-facing figures and tables in `reports/figures/<component>/` and `reports/tables/<component>/`.
 5. Describe sampling, missingness, exclusions, uncertainty, validation design, sensitivity, and applicable domain limitations.
 6. Write `[UNRESOLVED: what is missing]` wherever evidence is missing, never plausible filler text.
 7. Preserve meaningful custom content.
