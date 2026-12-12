@@ -103,13 +103,18 @@ class ValidationSession:
         name: str,
         planned_stages: list[str],
         budgets: dict[str, float] | None = None,
-        complete_budget: float = DEFAULT_COMPLETE_BUDGET,
+        complete_budget: float | None = DEFAULT_COMPLETE_BUDGET,
+        use_default_budgets: bool = True,
         runner: _Runner | None = None,
     ) -> None:
         self.root = root.resolve()
         self.name = name
         self.planned_stages = list(planned_stages)
-        self.budgets = {**DEFAULT_STAGE_BUDGETS, **(budgets or {})}
+        self.budgets = (
+            {**DEFAULT_STAGE_BUDGETS, **(budgets or {})}
+            if use_default_budgets
+            else dict(budgets or {})
+        )
         self.complete_budget = complete_budget
         self.runner = runner
         self.started_monotonic = time.monotonic()
@@ -166,8 +171,10 @@ class ValidationSession:
         cpu_seconds: float | None = None,
         max_rss_bytes: int | None = None,
         count_invocation: bool = True,
+        duration: float | None = None,
+        command_failed: bool = False,
     ) -> None:
-        duration = time.monotonic() - started
+        elapsed = time.monotonic() - started if duration is None else duration
         if count_invocation:
             self.invocation_counts[name] = self.invocation_counts.get(name, 0) + 1
         if max_rss_bytes is not None:
@@ -175,14 +182,16 @@ class ValidationSession:
         stage: dict[str, Any] = {
             "name": name,
             "status": status,
-            "duration_seconds": round(duration, 3),
+            "duration_seconds": round(elapsed, 3),
             "returncode": returncode,
         }
         if command is not None:
             stage["command"] = command
         if budget is not None:
             stage["budget_seconds"] = budget
-            stage["budget_exceeded"] = duration > budget
+            stage["budget_exceeded"] = elapsed > budget
+        if command_failed:
+            stage["command_failed"] = True
         if error:
             stage["error"] = error[:200]
         if cpu_seconds is not None:
@@ -243,24 +252,43 @@ class ValidationSession:
         )
         budget_exceeded = selected_budget is not None and duration > selected_budget
         status = "passed" if result.returncode == 0 and not budget_exceeded else "failed"
-        error = (
-            f"stage exceeded {selected_budget:.2f}s budget"
-            if budget_exceeded and selected_budget is not None
-            else None
+        error: str | None = None
+        if budget_exceeded and selected_budget is not None:
+            if result.returncode == 0:
+                error = f"stage {name!r} exceeded {selected_budget:.2f}s budget ({duration:.2f}s)"
+            else:
+                error = (
+                    f"stage {name!r} failed (exit {result.returncode}) and exceeded "
+                    f"{selected_budget:.2f}s budget ({duration:.2f}s)"
+                )
+            prefix = "\n" if stderr and not stderr.endswith("\n") else ""
+            print(f"{prefix}{error}", file=sys.stderr)
+        recorded_returncode = (
+            124 if budget_exceeded and result.returncode == 0 else result.returncode
         )
         self._record_stage(
             name,
             command=command,
             started=started,
             status=status,
-            returncode=result.returncode if not budget_exceeded else 124,
+            returncode=recorded_returncode,
             budget=selected_budget,
             error=error,
             cpu_seconds=self._cpu_delta(usage_before, usage_after),
             max_rss_bytes=self._rss_bytes(usage_after),
+            duration=duration,
+            command_failed=result.returncode != 0,
         )
         if budget_exceeded:
-            return subprocess.CompletedProcess(command, 124, stdout, error or "budget exceeded")
+            prefix = "\n" if stderr and not stderr.endswith("\n") else ""
+            combined_stderr = (
+                error or "budget exceeded"
+                if result.returncode == 0
+                else f"{stderr}{prefix}{error or 'budget exceeded'}"
+            )
+            return subprocess.CompletedProcess(
+                command, recorded_returncode, stdout, combined_stderr
+            )
         return result
 
     @staticmethod
@@ -289,6 +317,7 @@ class ValidationSession:
         started: float,
         status: str,
         error: str | None = None,
+        duration: float | None = None,
     ) -> None:
         self._record_stage(
             name,
@@ -298,12 +327,13 @@ class ValidationSession:
             returncode=0 if status == "passed" else 1,
             budget=self.budgets.get(name),
             error=error,
+            duration=duration,
         )
 
-    def finish(self, *, status: str | None = None) -> dict[str, Any]:
+    def finish(self, *, status: str | None = None, elapsed: float | None = None) -> dict[str, Any]:
         """Write one machine-readable report and return it without exposing local paths."""
         self._remember_test_counts()
-        elapsed = time.monotonic() - self.started_monotonic
+        total_elapsed = time.monotonic() - self.started_monotonic if elapsed is None else elapsed
         missing = [
             name
             for name in self.planned_stages
@@ -320,8 +350,16 @@ class ValidationSession:
                 error="stage was not executed",
                 count_invocation=False,
             )
-        if elapsed > self.complete_budget:
+        complete_exceeded = (
+            self.complete_budget is not None and total_elapsed > self.complete_budget
+        )
+        if complete_exceeded and self.complete_budget is not None:
             status = "failed"
+            print(
+                f"validation session {self.name!r} exceeded {self.complete_budget:.2f}s "
+                f"complete budget ({total_elapsed:.2f}s)",
+                file=sys.stderr,
+            )
         if status is None:
             status = (
                 "passed" if all(stage["status"] == "passed" for stage in self.stages) else "failed"
@@ -357,9 +395,9 @@ class ValidationSession:
             "status": status,
             "started_at": self.started_at,
             "finished_at": finished_at,
-            "total_duration_seconds": round(elapsed, 3),
+            "total_duration_seconds": round(total_elapsed, 3),
             "complete_budget_seconds": self.complete_budget,
-            "complete_budget_exceeded": elapsed > self.complete_budget,
+            "complete_budget_exceeded": complete_exceeded,
             "compute_seconds": round(
                 sum(float(stage.get("cpu_seconds", 0.0)) for stage in self.stages), 3
             ),

@@ -21,6 +21,7 @@ from .common import (
     re,
     shlex,
     tomllib,
+    validation_budgets,
     validation_commands,
     yaml,
 )
@@ -557,13 +558,42 @@ def _run_required_tool(
         )
         return
     if result.returncode != 0:
+        expected_stage = stage_name or check
+        stage_error: str | None = None
+        command_failed = False
+        if session is not None and getattr(session, "stages", None):
+            last_stage = session.stages[-1]
+            if (
+                isinstance(last_stage, dict)
+                and last_stage.get("name") == expected_stage
+                and last_stage.get("budget_exceeded") is True
+            ):
+                raw_error = last_stage.get("error")
+                stage_error = (
+                    raw_error if isinstance(raw_error, str) and raw_error else "budget exceeded"
+                )
+                command_failed = bool(last_stage.get("command_failed"))
+        if stage_error:
+            message = (
+                "A configured validation command failed and exceeded its time budget."
+                if command_failed
+                else "A configured validation stage exceeded its time budget."
+            )
+            evidence = (
+                f"{' '.join(args)} ({stage_error})"
+                if command_failed
+                else f"{' '.join(args)} (exit 124: {stage_error})"
+            )
+        else:
+            message = "A configured validation command failed."
+            evidence = " ".join(args)
         findings.append(
             _finding(
                 "P1",
                 "reproducibility",
                 f"{check}-runtime",
-                "A configured validation command failed.",
-                " ".join(args),
+                message,
+                evidence,
             )
         )
 
@@ -848,8 +878,12 @@ def _validation_commands(
     errors = [
         f"unsupported tier {key!r}"
         for key in declaration
-        if key not in ("check", *VALIDATION_TIERS)
+        if key not in ("check", "budgets", *VALIDATION_TIERS)
     ]
+    try:
+        validation_budgets(config)
+    except ValueError as exc:
+        errors.append(str(exc))
     commands: dict[str, list[list[str]]] = {}
     for tier in VALIDATION_TIERS:
         if tier not in declaration:
@@ -870,8 +904,59 @@ def _validation_commands(
     return commands, errors
 
 
-def _check_validation_config(config: dict[str, Any], findings: list[Finding]) -> None:
+def _runnable_budget_stages(root: Path, config: dict[str, Any]) -> set[str]:
+    declaration = config.get("validation")
+    capabilities = config.get("capabilities", [])
+    has_science_verify = isinstance(capabilities, list) and SCIENCE_CAPABILITIES[1] in capabilities
+    verify_cmds = (
+        declaration.get("verify")
+        if has_science_verify
+        and isinstance(declaration, dict)
+        and isinstance(declaration.get("verify"), list)
+        else []
+    )
+    if _scaffold_layout_applies(root):
+        stages = {"check", "integration", "strict-audit", *verify_stage_names(len(verify_cmds))}
+    else:
+        check_cmds = (
+            declaration.get("check")
+            if isinstance(declaration, dict) and isinstance(declaration.get("check"), list)
+            else []
+        )
+        count = len(check_cmds) + len(verify_cmds)
+        stages = {*general_stage_names(count or 1), "strict-audit"}
+    tools = config.get("tools", [])
+    if isinstance(tools, list):
+        if "dvc" in tools:
+            stages.add("capability.dvc.1")
+            if (root / "dvc.yaml").exists():
+                stages.add("capability.dvc.2")
+        if "quarto" in tools and (root / "reports").exists():
+            reports = list((root / "reports").rglob("*.qmd"))
+            stages.update(f"capability.quarto.{index}" for index in range(1, len(reports) + 1))
+        if "marimo" in tools and (root / "notebooks").exists():
+            notebooks = list((root / "notebooks").rglob("*.py"))
+            stages.update(f"capability.marimo.{index}" for index in range(1, len(notebooks) + 1))
+    spatial = _spatial_validators(root)
+    stages.update(f"capability.spatial.{index}" for index in range(1, len(spatial) + 1))
+    return stages
+
+
+def _check_validation_config(root: Path, config: dict[str, Any], findings: list[Finding]) -> None:
     _, errors = _validation_commands(config)
+    try:
+        stage_budgets, _ = validation_budgets(config)
+    except ValueError:
+        stage_budgets = {}
+    if stage_budgets:
+        allowed = _runnable_budget_stages(root, config)
+        unknown = sorted(set(stage_budgets) - allowed)
+        if unknown:
+            valid_list = ", ".join(sorted(allowed))
+            errors.append(
+                f"validation.budgets names unknown stage(s) {', '.join(unknown)} "
+                f"(valid stages for this project: {valid_list})"
+            )
     for error in errors:
         findings.append(
             _finding(

@@ -148,3 +148,138 @@ def test_validation_session_records_installed_type_checker(
         assert report["tools"][key] == value
     for key in expected_absent:
         assert key not in report["tools"]
+
+
+def test_stage_budget_timeout_logs_to_stderr_and_returns_124(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(validation_session, "_git_commit", lambda root: None)
+    monkeypatch.setattr(validation_session, "_tool_version", lambda command: "test-tool")
+    now = [100.0]
+    monkeypatch.setattr(validation_session.time, "monotonic", lambda: now[0])
+
+    def slow_pass(command: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
+        now[0] += 12.5
+        return subprocess.CompletedProcess(command, 0, "all passed\n", "")
+
+    session = ValidationSession(
+        tmp_path,
+        name="ship-ready",
+        planned_stages=["integration"],
+        budgets={"integration": 10.0},
+        complete_budget=None,
+        use_default_budgets=False,
+        runner=slow_pass,
+    )
+    result = session.run_command("integration", ["just", "integration"])
+    report = session.finish()
+    captured = capsys.readouterr()
+
+    assert result.returncode == 124
+    assert "exceeded 10.00s budget" in result.stderr
+    assert "exceeded 10.00s budget" in captured.err
+    assert report["status"] == "failed"
+    assert report["stages"][0]["returncode"] == 124
+    assert report["stages"][0]["budget_exceeded"] is True
+    assert "exceeded 10.00s budget" in report["stages"][0]["error"]
+
+
+def test_stage_failure_and_budget_overrun_preserves_exit_code(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(validation_session, "_git_commit", lambda root: None)
+    monkeypatch.setattr(validation_session, "_tool_version", lambda command: "test-tool")
+    now = [100.0]
+    monkeypatch.setattr(validation_session.time, "monotonic", lambda: now[0])
+
+    def slow_fail(command: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
+        now[0] += 15.0
+        return subprocess.CompletedProcess(command, 2, "", "test assertion failed")
+
+    session = ValidationSession(
+        tmp_path,
+        name="ship-ready",
+        planned_stages=["integration"],
+        budgets={"integration": 10.0},
+        complete_budget=None,
+        use_default_budgets=False,
+        runner=slow_fail,
+    )
+    result = session.run_command("integration", ["just", "integration"])
+    report = session.finish()
+    captured = capsys.readouterr()
+
+    assert result.returncode == 2
+    assert "test assertion failed" in captured.err
+    assert "failed (exit 2) and exceeded 10.00s budget" in captured.err
+    assert report["stages"][0]["returncode"] == 2
+    assert "failed (exit 2) and exceeded 10.00s budget" in report["stages"][0]["error"]
+
+
+def test_opt_out_of_default_budgets_records_timings_without_failing(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.setattr(validation_session, "_git_commit", lambda root: None)
+    monkeypatch.setattr(validation_session, "_tool_version", lambda command: "test-tool")
+    now = [100.0]
+    monkeypatch.setattr(validation_session.time, "monotonic", lambda: now[0])
+
+    def slow_pass(command: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
+        now[0] += 700.0
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    session = ValidationSession(
+        tmp_path,
+        name="limited-ci",
+        planned_stages=["integration"],
+        budgets={},
+        complete_budget=None,
+        use_default_budgets=False,
+        runner=slow_pass,
+    )
+    result = session.run_command("integration", ["just", "integration"])
+    report = session.finish()
+
+    assert result.returncode == 0
+    assert report["status"] == "passed"
+    assert report["complete_budget_seconds"] is None
+    assert report["complete_budget_exceeded"] is False
+    assert report["stages"][0]["duration_seconds"] == 700.0
+    assert "budget_seconds" not in report["stages"][0]
+
+
+def test_complete_budget_overrun_logs_to_stderr_and_fails(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(validation_session, "_git_commit", lambda root: None)
+    monkeypatch.setattr(validation_session, "_tool_version", lambda command: "test-tool")
+    now = [100.0]
+    monkeypatch.setattr(validation_session.time, "monotonic", lambda: now[0])
+
+    def runner(command: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
+        now[0] += 35.0
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    session = ValidationSession(
+        tmp_path,
+        name="ship-ready",
+        planned_stages=["check"],
+        budgets={},
+        complete_budget=30.0,
+        use_default_budgets=False,
+        runner=runner,
+    )
+    session.run_command("check", ["just", "check"])
+    report = session.finish()
+    captured = capsys.readouterr()
+
+    assert report["status"] == "failed"
+    assert report["complete_budget_exceeded"] is True
+    assert "exceeded 30.00s complete budget" in captured.err

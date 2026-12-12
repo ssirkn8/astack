@@ -74,6 +74,7 @@ try:
         review_policy_for_config,
         run_project_validation,
         tier_environment,
+        validation_budgets,
         validation_commands,
     )
 except ImportError:
@@ -87,6 +88,7 @@ except ImportError:
         review_policy_for_config,
         run_project_validation,
         tier_environment,
+        validation_budgets,
         validation_commands,
     )
 
@@ -2053,8 +2055,8 @@ def _check_project_state(
             )
         )
         return
+    _check_validation_config(root, config, findings)
     if not _science_applies(root):
-        _check_validation_config(config, findings)
         return
     analysis = config.get("analysis", {})
     stage = analysis.get("stage") if isinstance(analysis, dict) else None
@@ -2069,7 +2071,6 @@ def _check_project_state(
             )
         )
         return
-    _check_validation_config(config, findings)
     _check_data_layout(root, config.get("data", {}), findings)
     outputs = config.get("outputs")
     component_layout, declared_components = _output_policy(config)
@@ -2523,11 +2524,21 @@ def _audit(
         # A General project runs its own declared commands, not `just check` and `integration`.
         count = len(_general_check_commands(root, [])) or 1
         planned = [*general_stage_names(count), "strict-audit"]
+    stage_budgets: dict[str, float] = {}
+    complete_budget: float | None = None
+    try:
+        stage_budgets, complete_budget = validation_budgets(_project_config(root))
+    except (OSError, tomllib.TOMLDecodeError, ValueError):
+        # _check_project_state reports malformed project state and [validation.budgets].
+        pass
     session = (
         ValidationSession(
             root,
             name="limited-ci" if ci else "ship-ready",
             planned_stages=planned,
+            budgets=stage_budgets,
+            complete_budget=complete_budget,
+            use_default_budgets=False,
             runner=_run,
         )
         if run_tools
@@ -2568,6 +2579,47 @@ def _audit(
         )
     # CI limits exist for sources CI cannot read. Without science checks there are none.
     excluded = _apply_ci_limits(root, findings) if ci and science else []
+    analysis_stage = _analysis_stage(root)
+    output_contract = _audit_output_contract_summary(root, output_scope)
+    optimization_observations = _optimization_observations(root)
+    publication_declared = _publication_declaration(root) is not None
+    strict_budget_error: str | None = None
+    strict_elapsed: float | None = None
+    total_elapsed: float | None = None
+    if session is not None:
+        # Measure once after all audit work so findings, strict exit status, and session JSON agree.
+        audit_finished = time.monotonic()
+        strict_elapsed = audit_finished - strict_started
+        total_elapsed = audit_finished - session.started_monotonic
+        strict_budget = session.budgets.get("strict-audit")
+        if strict_budget is not None and strict_elapsed > strict_budget:
+            strict_budget_error = (
+                f"stage 'strict-audit' exceeded {strict_budget:.2f}s budget ({strict_elapsed:.2f}s)"
+            )
+            print(strict_budget_error, file=sys.stderr)
+            findings.append(
+                _finding(
+                    "P1",
+                    "reproducibility",
+                    "strict-audit-budget",
+                    "The strict audit stage exceeded its time budget.",
+                    strict_budget_error,
+                )
+            )
+        if session.complete_budget is not None and total_elapsed > session.complete_budget:
+            complete_error = (
+                f"validation session {session.name!r} exceeded "
+                f"{session.complete_budget:.2f}s complete budget ({total_elapsed:.2f}s)"
+            )
+            findings.append(
+                _finding(
+                    "P1",
+                    "reproducibility",
+                    "complete-budget",
+                    "The validation session exceeded its total time budget.",
+                    complete_error,
+                )
+            )
     findings.sort(key=lambda item: (PRIORITY_ORDER[item.priority], item.area, item.check))
     blocking = any(item.priority in {"P0", "P1"} for item in findings)
     by_area = {
@@ -2590,7 +2642,6 @@ def _audit(
         software_verdict = "fail"
     elif not run_tools or any(item.check == "software-not-run" for item in software_findings):
         software_verdict = "not-assessed"
-    analysis_stage = _analysis_stage(root)
     not_assessed = [
         "scientific design and domain validity require interpretive review",
         "full data reproduction is not implied by repository checks",
@@ -2635,13 +2686,13 @@ def _audit(
             for priority in PRIORITY_ORDER
         },
         "findings": [asdict(item) for item in findings],
-        "output_contract": _audit_output_contract_summary(root, output_scope),
-        "optimization_observations": _optimization_observations(root),
+        "output_contract": output_contract,
+        "optimization_observations": optimization_observations,
         "not_assessed": [
             *not_assessed,
             *(
                 []
-                if _publication_declaration(root) is not None
+                if publication_declared
                 else ["journal and archive handoff: [publication] is not declared"]
             ),
         ],
@@ -2668,8 +2719,13 @@ def _audit(
             "strict-audit",
             started=strict_started,
             status="passed" if not blocking else "failed",
+            error=strict_budget_error,
+            duration=strict_elapsed,
         )
-        result["validation_session"] = session.finish(status="passed" if not blocking else "failed")
+        result["validation_session"] = session.finish(
+            status="passed" if not blocking else "failed",
+            elapsed=total_elapsed,
+        )
     return result
 
 
@@ -4788,13 +4844,42 @@ def _run_required_tool(
         )
         return
     if result.returncode != 0:
+        expected_stage = stage_name or check
+        stage_error: str | None = None
+        command_failed = False
+        if session is not None and getattr(session, "stages", None):
+            last_stage = session.stages[-1]
+            if (
+                isinstance(last_stage, dict)
+                and last_stage.get("name") == expected_stage
+                and last_stage.get("budget_exceeded") is True
+            ):
+                raw_error = last_stage.get("error")
+                stage_error = (
+                    raw_error if isinstance(raw_error, str) and raw_error else "budget exceeded"
+                )
+                command_failed = bool(last_stage.get("command_failed"))
+        if stage_error:
+            message = (
+                "A configured validation command failed and exceeded its time budget."
+                if command_failed
+                else "A configured validation stage exceeded its time budget."
+            )
+            evidence = (
+                f"{' '.join(args)} ({stage_error})"
+                if command_failed
+                else f"{' '.join(args)} (exit 124: {stage_error})"
+            )
+        else:
+            message = "A configured validation command failed."
+            evidence = " ".join(args)
         findings.append(
             _finding(
                 "P1",
                 "reproducibility",
                 f"{check}-runtime",
-                "A configured validation command failed.",
-                " ".join(args),
+                message,
+                evidence,
             )
         )
 
@@ -5079,8 +5164,12 @@ def _validation_commands(
     errors = [
         f"unsupported tier {key!r}"
         for key in declaration
-        if key not in ("check", *VALIDATION_TIERS)
+        if key not in ("check", "budgets", *VALIDATION_TIERS)
     ]
+    try:
+        validation_budgets(config)
+    except ValueError as exc:
+        errors.append(str(exc))
     commands: dict[str, list[list[str]]] = {}
     for tier in VALIDATION_TIERS:
         if tier not in declaration:
@@ -5101,8 +5190,59 @@ def _validation_commands(
     return commands, errors
 
 
-def _check_validation_config(config: dict[str, Any], findings: list[Finding]) -> None:
+def _runnable_budget_stages(root: Path, config: dict[str, Any]) -> set[str]:
+    declaration = config.get("validation")
+    capabilities = config.get("capabilities", [])
+    has_science_verify = isinstance(capabilities, list) and SCIENCE_CAPABILITIES[1] in capabilities
+    verify_cmds = (
+        declaration.get("verify")
+        if has_science_verify
+        and isinstance(declaration, dict)
+        and isinstance(declaration.get("verify"), list)
+        else []
+    )
+    if _scaffold_layout_applies(root):
+        stages = {"check", "integration", "strict-audit", *verify_stage_names(len(verify_cmds))}
+    else:
+        check_cmds = (
+            declaration.get("check")
+            if isinstance(declaration, dict) and isinstance(declaration.get("check"), list)
+            else []
+        )
+        count = len(check_cmds) + len(verify_cmds)
+        stages = {*general_stage_names(count or 1), "strict-audit"}
+    tools = config.get("tools", [])
+    if isinstance(tools, list):
+        if "dvc" in tools:
+            stages.add("capability.dvc.1")
+            if (root / "dvc.yaml").exists():
+                stages.add("capability.dvc.2")
+        if "quarto" in tools and (root / "reports").exists():
+            reports = list((root / "reports").rglob("*.qmd"))
+            stages.update(f"capability.quarto.{index}" for index in range(1, len(reports) + 1))
+        if "marimo" in tools and (root / "notebooks").exists():
+            notebooks = list((root / "notebooks").rglob("*.py"))
+            stages.update(f"capability.marimo.{index}" for index in range(1, len(notebooks) + 1))
+    spatial = _spatial_validators(root)
+    stages.update(f"capability.spatial.{index}" for index in range(1, len(spatial) + 1))
+    return stages
+
+
+def _check_validation_config(root: Path, config: dict[str, Any], findings: list[Finding]) -> None:
     _, errors = _validation_commands(config)
+    try:
+        stage_budgets, _ = validation_budgets(config)
+    except ValueError:
+        stage_budgets = {}
+    if stage_budgets:
+        allowed = _runnable_budget_stages(root, config)
+        unknown = sorted(set(stage_budgets) - allowed)
+        if unknown:
+            valid_list = ", ".join(sorted(allowed))
+            errors.append(
+                f"validation.budgets names unknown stage(s) {', '.join(unknown)} "
+                f"(valid stages for this project: {valid_list})"
+            )
     for error in errors:
         findings.append(
             _finding(

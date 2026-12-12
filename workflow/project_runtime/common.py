@@ -71,6 +71,7 @@ try:
         review_policy_for_config,
         run_project_validation,
         tier_environment,
+        validation_budgets,
         validation_commands,
     )
 except ImportError:
@@ -84,6 +85,7 @@ except ImportError:
         review_policy_for_config,
         run_project_validation,
         tier_environment,
+        validation_budgets,
         validation_commands,
     )
 

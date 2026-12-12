@@ -22,6 +22,14 @@ check = [["just", "check"]]
 # verify = [["uv", "run", "--locked", "pytest", "-m", "verify"]]
 # release = [["just", "reproduce", "--verify"], ["uv", "run", "--locked", "python", ".astack/workflow.py", "audit", "--format", "text", "--run-tools", "--strict"], ["uv", "run", "--locked", "python", ".astack/workflow.py", "review-status", "--require-reviewed"]]
 
+# Optional wall-time budgets (in seconds) for `just ship-ready` and `just ci-check` stages.
+# Unset by default so passing tests do not fail on runner variance; timings are still recorded.
+# [validation.budgets]
+# check = 90
+# integration = 600
+# strict-audit = 180
+# complete = 900
+
 [data]
 layout = "standard"
 share_raw = true

@@ -622,3 +622,262 @@ def test_run_tools_checks_software_and_optional_capabilities(tmp_path: Path, mon
     assert session["invocation_counts"]["integration"] == 1
     assert session["invocation_counts"]["strict-audit"] == 1
     assert session["configured_capabilities"] == ["dvc", "marimo", "quarto"]
+
+
+def test_downstream_audit_does_not_fail_on_default_stage_budgets(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import time
+
+    target = _project(tmp_path)
+    _git_baseline(target)
+    now = [100.0]
+    monkeypatch.setattr(time, "monotonic", lambda: now[0])
+
+    def slow_integration(
+        args: list[str], *, cwd: Path, input_text: str | None = None
+    ) -> subprocess.CompletedProcess[str]:
+        if args == ["just", "integration"]:
+            now[0] += 500.0
+        return subprocess.CompletedProcess(args, 0, "", "")
+
+    monkeypatch.setattr(project_tool, "_run", slow_integration)
+    result = project_tool.audit(target, run_tools=True)
+
+    checks = {finding["check"] for finding in result["findings"]}
+    assert "software-runtime" not in checks
+    assert "complete-budget" not in checks
+    assert result["verdicts"]["software_checks"] == "pass"
+    session = result["validation_session"]
+    assert session["complete_budget_seconds"] is None
+    integration = next(stage for stage in session["stages"] if stage["name"] == "integration")
+    assert integration["status"] == "passed"
+    assert integration["duration_seconds"] == 500.0
+
+
+def test_downstream_audit_reports_configured_stage_budget_timeout(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    import time
+
+    target = _project(tmp_path)
+    config_path = target / ".astack/project.toml"
+    config_path.write_text(
+        config_path.read_text(encoding="utf-8") + "\n[validation.budgets]\nintegration = 10\n",
+        encoding="utf-8",
+    )
+    _git_baseline(target)
+    now = [100.0]
+    monkeypatch.setattr(time, "monotonic", lambda: now[0])
+
+    def slow_integration(
+        args: list[str], *, cwd: Path, input_text: str | None = None
+    ) -> subprocess.CompletedProcess[str]:
+        if args == ["just", "integration"]:
+            now[0] += 15.0
+        return subprocess.CompletedProcess(args, 0, "", "")
+
+    monkeypatch.setattr(project_tool, "_run", slow_integration)
+    result = project_tool.audit(target, run_tools=True)
+    captured = capsys.readouterr()
+
+    runtime_findings = [f for f in result["findings"] if f["check"] == "software-runtime"]
+    assert len(runtime_findings) == 1
+    assert (
+        runtime_findings[0]["message"] == "A configured validation stage exceeded its time budget."
+    )
+    assert "exit 124" in runtime_findings[0]["evidence"]
+    assert "10.00s budget" in runtime_findings[0]["evidence"]
+    assert "exceeded 10.00s budget" in captured.err
+
+
+def test_downstream_audit_rejects_malformed_validation_budgets(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = _project(tmp_path)
+    config_path = target / ".astack/project.toml"
+    config_path.write_text(
+        config_path.read_text(encoding="utf-8") + "\n[validation.budgets]\nintegration = 0\n",
+        encoding="utf-8",
+    )
+    _git_baseline(target)
+    monkeypatch.setattr(
+        project_tool,
+        "_run",
+        lambda args, *, cwd, input_text=None: subprocess.CompletedProcess(args, 0, "", ""),
+    )
+    result = project_tool.audit(target, run_tools=True)
+
+    validation_findings = [f for f in result["findings"] if f["check"] == "validation-config"]
+    assert len(validation_findings) == 1
+    assert "positive finite number" in validation_findings[0]["evidence"]
+
+
+def test_downstream_audit_budget_decision_matches_session_report_on_clock_advance(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import time
+
+    target = _project(tmp_path)
+    config_path = target / ".astack/project.toml"
+    config_path.write_text(
+        config_path.read_text(encoding="utf-8")
+        + "\n[validation.budgets]\nstrict-audit = 10\ncomplete = 10\n",
+        encoding="utf-8",
+    )
+    _git_baseline(target)
+    ticks = iter([100.0, 100.0, 100.0, 100.0, 100.0, 105.0, 120.0, 120.0, 120.0])
+    last = 100.0
+
+    def fake_monotonic() -> float:
+        nonlocal last
+        last = next(ticks, 120.0)
+        return last
+
+    monkeypatch.setattr(time, "monotonic", fake_monotonic)
+    monkeypatch.setattr(
+        project_tool,
+        "_run",
+        lambda args, *, cwd, input_text=None: subprocess.CompletedProcess(args, 0, "", ""),
+    )
+    result = project_tool.audit(target, run_tools=True)
+
+    checks = {finding["check"] for finding in result["findings"]}
+    session = result["validation_session"]
+    strict_stage = next(s for s in session["stages"] if s["name"] == "strict-audit")
+    assert ("strict-audit-budget" in checks) == bool(strict_stage.get("budget_exceeded"))
+    assert ("complete-budget" in checks) == bool(session["complete_budget_exceeded"])
+    assert (session["status"] == "passed") == (
+        result["verdicts"]["software_checks"] == "pass"
+        and not any(f["priority"] in {"P0", "P1"} for f in result["findings"])
+    )
+
+
+@pytest.mark.parametrize("stderr", ["command timed out externally\n", "   \n", ""])
+def test_exit_124_without_configured_budget_is_not_reported_as_budget_timeout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stderr: str
+) -> None:
+    target = _project(tmp_path)
+    _git_baseline(target)
+
+    def exit_124(
+        args: list[str], *, cwd: Path, input_text: str | None = None
+    ) -> subprocess.CompletedProcess[str]:
+        if args == ["just", "integration"]:
+            return subprocess.CompletedProcess(args, 124, "", stderr)
+        return subprocess.CompletedProcess(args, 0, "", "")
+
+    monkeypatch.setattr(project_tool, "_run", exit_124)
+    result = project_tool.audit(target, run_tools=True)
+
+    runtime_findings = [f for f in result["findings"] if f["check"] == "software-runtime"]
+    assert len(runtime_findings) == 1
+    assert runtime_findings[0]["message"] == "A configured validation command failed."
+    assert runtime_findings[0]["evidence"] == "just integration"
+
+
+def test_unknown_validation_budget_stage_names_are_flagged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = _project(tmp_path)
+    config_path = target / ".astack/project.toml"
+    config_path.write_text(
+        config_path.read_text(encoding="utf-8") + "\n[validation.budgets]\nintergation = 60\n",
+        encoding="utf-8",
+    )
+    _git_baseline(target)
+    result = project_tool.audit(target)
+
+    validation_findings = [f for f in result["findings"] if f["check"] == "validation-config"]
+    assert len(validation_findings) == 1
+    assert "intergation" in validation_findings[0]["evidence"]
+
+    # General projects run VERIFY commands as check.2, so `verify` is flagged as unknown there.
+    general = tmp_path / "general"
+    general.mkdir()
+    (general / ".astack").mkdir()
+    (general / ".astack/project.toml").write_text(
+        'schema_version = 1\nprofile = "general"\n'
+        'capabilities = ["scientific-validation"]\n'
+        '[analysis]\nstage = "exploratory"\n'
+        '[validation]\ncheck = [["true"]]\nverify = [["true"]]\n'
+        "[validation.budgets]\nverify = 30\n",
+        encoding="utf-8",
+    )
+    general_result = project_tool.audit(general)
+    general_findings = [f for f in general_result["findings"] if f["check"] == "validation-config"]
+    assert len(general_findings) == 1
+    assert "verify" in general_findings[0]["evidence"]
+    assert "check.2" in general_findings[0]["evidence"]
+
+
+def test_summary_generation_time_counts_toward_audit_budgets(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import time
+
+    target = _project(tmp_path)
+    config_path = target / ".astack/project.toml"
+    config_path.write_text(
+        config_path.read_text(encoding="utf-8")
+        + "\n[validation.budgets]\nstrict-audit = 10\ncomplete = 10\n",
+        encoding="utf-8",
+    )
+    _git_baseline(target)
+    now = [100.0]
+    monkeypatch.setattr(time, "monotonic", lambda: now[0])
+    original_summary = project_tool._audit_output_contract_summary
+
+    def slow_summary(root: Path, output_scope: str | None) -> dict:
+        now[0] += 15.0
+        return original_summary(root, output_scope)
+
+    monkeypatch.setattr(project_tool, "_audit_output_contract_summary", slow_summary)
+    monkeypatch.setattr(
+        project_tool,
+        "_run",
+        lambda args, *, cwd, input_text=None: subprocess.CompletedProcess(args, 0, "", ""),
+    )
+    result = project_tool.audit(target, run_tools=True)
+
+    checks = {finding["check"] for finding in result["findings"]}
+    assert "strict-audit-budget" in checks
+    assert "complete-budget" in checks
+    assert result["validation_session"]["status"] == "failed"
+
+
+def test_command_exiting_124_and_exceeding_budget_reports_both(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import time
+
+    target = _project(tmp_path)
+    config_path = target / ".astack/project.toml"
+    config_path.write_text(
+        config_path.read_text(encoding="utf-8") + "\n[validation.budgets]\nintegration = 10\n",
+        encoding="utf-8",
+    )
+    _git_baseline(target)
+    now = [100.0]
+    monkeypatch.setattr(time, "monotonic", lambda: now[0])
+
+    def slow_124(
+        args: list[str], *, cwd: Path, input_text: str | None = None
+    ) -> subprocess.CompletedProcess[str]:
+        if args == ["just", "integration"]:
+            now[0] += 15.0
+            return subprocess.CompletedProcess(args, 124, "", "inner timeout\n")
+        return subprocess.CompletedProcess(args, 0, "", "")
+
+    monkeypatch.setattr(project_tool, "_run", slow_124)
+    result = project_tool.audit(target, run_tools=True)
+
+    runtime_findings = [f for f in result["findings"] if f["check"] == "software-runtime"]
+    assert len(runtime_findings) == 1
+    assert (
+        runtime_findings[0]["message"]
+        == "A configured validation command failed and exceeded its time budget."
+    )
+    assert "failed (exit 124) and exceeded 10.00s budget" in runtime_findings[0]["evidence"]

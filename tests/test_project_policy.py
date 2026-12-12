@@ -274,3 +274,36 @@ def test_hide_previews_alone_does_not_enable_science_policy(tmp_path: Path) -> N
     assert reviewed["scientific_applicability"] == "interpretive"
     assert not common._science_applies(root)
     assert install._policy_state(root)["scientific_obligations"] == []
+
+
+def test_validation_budgets_accepts_stage_and_complete_budgets(tmp_path: Path) -> None:
+    root = _general(tmp_path, json.dumps([["just", "check"]]))
+    config_path = root / ".astack/project.toml"
+    config_path.write_text(
+        config_path.read_text()
+        + "\n[validation.budgets]\ncheck = 90\nintegration = 600.5\ncomplete = 900\n"
+    )
+    assert policy.validation_commands(root, "check") == [["just", "check"]]
+    stages, complete = policy.validation_budgets(policy.project_config(root))
+    assert stages == {"check": 90.0, "integration": 600.5}
+    assert complete == 900.0
+
+
+@pytest.mark.parametrize(
+    "budgets",
+    [
+        "not-a-table",
+        {"integration": 0},
+        {"integration": -10},
+        {"integration": True},
+        {"integration": "600"},
+        {"integration": float("inf")},
+        {"integration": float("nan")},
+        {"integration": 10**400},
+        {"": 10},
+        {" check ": 10},
+    ],
+)
+def test_invalid_validation_budgets_fail_validation(budgets: object) -> None:
+    with pytest.raises(ValueError):
+        policy.validation_budgets({"validation": {"budgets": budgets}})
