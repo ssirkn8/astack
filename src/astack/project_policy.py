@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import fnmatch
+import math
 import os
 import subprocess
 import tomllib
@@ -15,6 +16,7 @@ PROFILE_REQUIRED_CAPABILITIES: dict[str, tuple[str, ...]] = {
 }
 PROFILES = tuple(PROFILE_REQUIRED_CAPABILITIES)
 VALIDATION_TIERS = ("check", "verify", "release")
+VALIDATION_CONFIG_KEYS = (*VALIDATION_TIERS, "budgets")
 # Set only for the commands RELEASE runs, so an audit among them knows it is a release gate.
 RELEASE_ENV = "ASTACK_RELEASE_VALIDATION"
 
@@ -322,6 +324,44 @@ def review_policy(
     )
 
 
+def validation_budgets(config: dict[str, Any]) -> tuple[dict[str, float], float | None]:
+    """Validate optional `[validation.budgets]` seconds from a project config mapping."""
+    declaration = config.get("validation")
+    if declaration is None:
+        return {}, None
+    if not isinstance(declaration, dict):
+        raise ValueError("validation must be a table")
+    raw = declaration.get("budgets")
+    if raw is None:
+        return {}, None
+    if not isinstance(raw, dict):
+        raise ValueError("validation.budgets must be a table")
+    stages: dict[str, float] = {}
+    complete: float | None = None
+    for key, value in raw.items():
+        if not isinstance(key, str) or not key or key != key.strip():
+            raise ValueError(f"validation.budgets stage name must be a non-empty string: {key!r}")
+        if type(value) is bool or not isinstance(value, (int, float)):
+            raise ValueError(
+                f"validation.budgets.{key} must be a positive finite number of seconds"
+            )
+        try:
+            seconds = float(value)
+        except OverflowError as exc:
+            raise ValueError(
+                f"validation.budgets.{key} must be a positive finite number of seconds"
+            ) from exc
+        if not math.isfinite(seconds) or seconds <= 0:
+            raise ValueError(
+                f"validation.budgets.{key} must be a positive finite number of seconds"
+            )
+        if key == "complete":
+            complete = seconds
+        else:
+            stages[key] = seconds
+    return stages, complete
+
+
 def validation_commands(root: Path, tier: str) -> list[list[str]]:
     if tier not in VALIDATION_TIERS:
         raise ValueError(f"Unknown validation tier: {tier}")
@@ -329,9 +369,10 @@ def validation_commands(root: Path, tier: str) -> list[list[str]]:
     declaration = config.get("validation", {})
     if not isinstance(declaration, dict):
         raise ValueError("validation must be a table")
-    unsupported = set(declaration) - set(VALIDATION_TIERS)
+    unsupported = set(declaration) - set(VALIDATION_CONFIG_KEYS)
     if unsupported:
         raise ValueError(f"Unsupported validation tiers: {sorted(unsupported)}")
+    validation_budgets(config)
     commands = declaration.get(tier)
     if not isinstance(commands, list) or not commands:
         raise ValueError(

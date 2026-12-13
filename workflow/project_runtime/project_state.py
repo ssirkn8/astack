@@ -38,8 +38,10 @@ from .common import (
     os,
     re,
     state_path,
+    sys,
     time,
     tomllib,
+    validation_budgets,
     yaml,
 )
 from .dependency_check import _lock_fingerprints, check_ignore_patterns, dependency_checks
@@ -805,8 +807,8 @@ def _check_project_state(
             )
         )
         return
+    _check_validation_config(root, config, findings)
     if not _science_applies(root):
-        _check_validation_config(config, findings)
         return
     analysis = config.get("analysis", {})
     stage = analysis.get("stage") if isinstance(analysis, dict) else None
@@ -821,7 +823,6 @@ def _check_project_state(
             )
         )
         return
-    _check_validation_config(config, findings)
     _check_data_layout(root, config.get("data", {}), findings)
     outputs = config.get("outputs")
     component_layout, declared_components = _output_policy(config)
@@ -1275,11 +1276,21 @@ def _audit(
         # A General project runs its own declared commands, not `just check` and `integration`.
         count = len(_general_check_commands(root, [])) or 1
         planned = [*general_stage_names(count), "strict-audit"]
+    stage_budgets: dict[str, float] = {}
+    complete_budget: float | None = None
+    try:
+        stage_budgets, complete_budget = validation_budgets(_project_config(root))
+    except (OSError, tomllib.TOMLDecodeError, ValueError):
+        # _check_project_state reports malformed project state and [validation.budgets].
+        pass
     session = (
         ValidationSession(
             root,
             name="limited-ci" if ci else "ship-ready",
             planned_stages=planned,
+            budgets=stage_budgets,
+            complete_budget=complete_budget,
+            use_default_budgets=False,
             runner=_run,
         )
         if run_tools
@@ -1320,6 +1331,47 @@ def _audit(
         )
     # CI limits exist for sources CI cannot read. Without science checks there are none.
     excluded = _apply_ci_limits(root, findings) if ci and science else []
+    analysis_stage = _analysis_stage(root)
+    output_contract = _audit_output_contract_summary(root, output_scope)
+    optimization_observations = _optimization_observations(root)
+    publication_declared = _publication_declaration(root) is not None
+    strict_budget_error: str | None = None
+    strict_elapsed: float | None = None
+    total_elapsed: float | None = None
+    if session is not None:
+        # Measure once after all audit work so findings, strict exit status, and session JSON agree.
+        audit_finished = time.monotonic()
+        strict_elapsed = audit_finished - strict_started
+        total_elapsed = audit_finished - session.started_monotonic
+        strict_budget = session.budgets.get("strict-audit")
+        if strict_budget is not None and strict_elapsed > strict_budget:
+            strict_budget_error = (
+                f"stage 'strict-audit' exceeded {strict_budget:.2f}s budget ({strict_elapsed:.2f}s)"
+            )
+            print(strict_budget_error, file=sys.stderr)
+            findings.append(
+                _finding(
+                    "P1",
+                    "reproducibility",
+                    "strict-audit-budget",
+                    "The strict audit stage exceeded its time budget.",
+                    strict_budget_error,
+                )
+            )
+        if session.complete_budget is not None and total_elapsed > session.complete_budget:
+            complete_error = (
+                f"validation session {session.name!r} exceeded "
+                f"{session.complete_budget:.2f}s complete budget ({total_elapsed:.2f}s)"
+            )
+            findings.append(
+                _finding(
+                    "P1",
+                    "reproducibility",
+                    "complete-budget",
+                    "The validation session exceeded its total time budget.",
+                    complete_error,
+                )
+            )
     findings.sort(key=lambda item: (PRIORITY_ORDER[item.priority], item.area, item.check))
     blocking = any(item.priority in {"P0", "P1"} for item in findings)
     by_area = {
@@ -1342,7 +1394,6 @@ def _audit(
         software_verdict = "fail"
     elif not run_tools or any(item.check == "software-not-run" for item in software_findings):
         software_verdict = "not-assessed"
-    analysis_stage = _analysis_stage(root)
     not_assessed = [
         "scientific design and domain validity require interpretive review",
         "full data reproduction is not implied by repository checks",
@@ -1387,13 +1438,13 @@ def _audit(
             for priority in PRIORITY_ORDER
         },
         "findings": [asdict(item) for item in findings],
-        "output_contract": _audit_output_contract_summary(root, output_scope),
-        "optimization_observations": _optimization_observations(root),
+        "output_contract": output_contract,
+        "optimization_observations": optimization_observations,
         "not_assessed": [
             *not_assessed,
             *(
                 []
-                if _publication_declaration(root) is not None
+                if publication_declared
                 else ["journal and archive handoff: [publication] is not declared"]
             ),
         ],
@@ -1420,6 +1471,11 @@ def _audit(
             "strict-audit",
             started=strict_started,
             status="passed" if not blocking else "failed",
+            error=strict_budget_error,
+            duration=strict_elapsed,
         )
-        result["validation_session"] = session.finish(status="passed" if not blocking else "failed")
+        result["validation_session"] = session.finish(
+            status="passed" if not blocking else "failed",
+            elapsed=total_elapsed,
+        )
     return result
