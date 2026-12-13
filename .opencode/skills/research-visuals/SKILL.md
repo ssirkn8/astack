@@ -154,12 +154,14 @@ used.
 - **Panels:** Use `(a)`, `(b)`, `(c)` only with two or more panels, in reading order, for example
   `ax.set_title("(a) Observed series", loc="left")`. A single-panel figure has no letter. If a
   venue requires another format, use it in both the figure and caption.
-- **Captions:** Start with one bold, descriptive sentence. Add detail after it only when the reader
-  needs it. Refer to each panel by its letter.
+- **Captions:** Start with one bold, descriptive sentence, then add only what the reader needs to
+  interpret the figure (panel letters, units, sample size, uncertainty definition, and key
+  exclusions). Refer to each panel by its letter, and link quoted numbers to the stage's generated
+  JSON under `evidence/<component>/`. See **Captions and metadata** below.
 
   ```markdown
   **Figure 2. Oxygen trends differ across monitoring sites.** (a) Monthly series for two sites.
-  (b) Decadal trends with 95% confidence intervals.
+  (b) Decadal trends with 95% confidence intervals across [6](../evidence/lake/trends.json#/n_sites) sites.
   ```
 
 - **Encoding:** One hue means one thing across a figure. Missing, zero, and out-of-scope values must
@@ -188,6 +190,28 @@ A shorter report may use T1 alone, or a sentence for a single source. State the 
 when you omit T4 from a report that would otherwise have it, such as "One internal source, fully
 described in Table 1."
 
+## Captions and metadata
+
+Keep every figure and table caption in the report short and self-contained so a reader can interpret
+the visual without opening another file: one bold takeaway sentence plus reader-essential panel
+letters, units, sample size, uncertainty definition (such as SD versus 95% CI), and key exclusions.
+
+When a figure or table has exhaustive build, filtering, or summary details (parameters, exclusion
+counts, exact plotted values, referenced `data/sources.yml` IDs, script path, DPI, font fallbacks,
+or contrast check notes), write them from the same script into a **generated JSON sidecar** under
+`evidence/<component>/<name>.json`, covered by that stage's DVC outputs (either as a declared file
+output or inside an existing `evidence/<component>/` directory output):
+
+- Never keep hand-maintained YAML or JSON metadata under `reports/figures/` or `reports/tables/`.
+  Machine formats belong under `evidence/<component>/`, and hand-maintained sidecars drift when the
+  visual regenerates.
+- Put cited figure and table captions in the report itself and link quoted numbers to the JSON
+  sidecar with a JSON pointer (for example `[140](../evidence/lake/validation.json#/n)`). Default
+  `just report-check` checks report files and skips `reports/tables/`, so pass a standalone table
+  file explicitly (such as `astack run report-check reports/tables/<component>/<name>.md`) if it
+  holds cited numbers outside a report. `just outputs` marks the sidecar outdated whenever its stage
+  or inputs change.
+
 ## Stop conditions
 
 Stop when the source cannot support the visual, an embedded asset is private or uncleared for the
@@ -195,5 +219,5 @@ audience, or a methodology diagram is waiting on owner selection.
 
 ## Output
 
-Return the files created, editable sources, options offered or selected, checks run, what was visually
-inspected, and unresolved gaps.
+Return the files created, editable sources, generated metadata sidecars, options offered or
+selected, checks run, what was visually inspected, and unresolved gaps.

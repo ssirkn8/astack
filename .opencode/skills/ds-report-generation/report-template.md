@@ -55,7 +55,9 @@ and link the full version of any embedded figure or table. -->
 
 <!-- The publishable findings: outputs with the `headline` role in the Scientific Output
 Contract. Without a contract, choose the main outputs yourself and say so here.
-Each number and figure links to evidence. Use (a), (b), (c) only for multiple panels:
+Each number and figure links to evidence. Keep captions short and self-contained. Put exhaustive
+build or summary details in the stage's generated JSON under evidence/<component>/ and link quoted
+caption numbers to it with JSON pointers. Use (a), (b), (c) only for multiple panels:
 ![Figure description](figures/<component>/<figure>.png)
 **Figure 2. One bold sentence stating the finding.** (a) First panel. (b) Second panel. -->
 

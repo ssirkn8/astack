@@ -32,20 +32,27 @@ def _example(root: Path) -> Path:
     return report
 
 
-def _outputs(monkeypatch: pytest.MonkeyPatch, *, diagram: str = "current") -> None:
+def _outputs(
+    monkeypatch: pytest.MonkeyPatch, *, diagram: str = "current", figures: str = "current"
+) -> None:
     outputs = [
-        {"path": "evidence/lake", "stage": "figures", "label": "current", "reason": "locked"},
+        {
+            "path": "evidence/lake",
+            "stage": "figures",
+            "label": figures,
+            "reason": "figure script changed" if figures != "current" else "locked",
+        },
         {
             "path": "reports/figures/lake/trends.png",
             "stage": "figures",
-            "label": "current",
-            "reason": "locked",
+            "label": figures,
+            "reason": "figure script changed" if figures != "current" else "locked",
         },
         {
             "path": "reports/figures/lake/validation.png",
             "stage": "figures",
-            "label": "current",
-            "reason": "locked",
+            "label": figures,
+            "reason": "figure script changed" if figures != "current" else "locked",
         },
         {
             "path": "reports/figures/lake/workflow.png",
@@ -149,3 +156,61 @@ def test_skill_style_and_template_are_delivered() -> None:
     )
     assert "| Dataset | Year | Data type / resolution | Source |" in template
     assert "| Source resolution | Analysis or display resolution |" in template
+
+
+def test_caption_citing_generated_figure_metadata_json_checks_value_and_staleness(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import json
+
+    root = _project(tmp_path)
+    report = _example(root)
+    meta = root / "evidence/lake/validation_meta.json"
+    meta.write_text(
+        json.dumps({"n_samples": 140, "excluded": 4, "uncertainty": "95% CI"}) + "\n",
+        encoding="utf-8",
+    )
+    _outputs(monkeypatch)
+    _finalize_with_selection(report)
+
+    caption_with_meta = (
+        "**Figure 3. Simulated modeled and observed oxygen values are close to the one-to-one "
+        "line.** RMSE was [0.33](../evidence/lake/metrics.json#/rmse) mg/L across "
+        "[140](../evidence/lake/validation_meta.json#/n_samples) samples "
+        "([4](../evidence/lake/validation_meta.json#/excluded) excluded)."
+    )
+    original_caption = (
+        "**Figure 3. Simulated modeled and observed oxygen values are close to the one-to-one "
+        "line.** RMSE was [0.33](../evidence/lake/metrics.json#/rmse) mg/L across "
+        "[140](../evidence/lake/metrics.json#/n_validation) samples."
+    )
+    text = report.read_text(encoding="utf-8")
+    assert original_caption in text
+    report.write_text(text.replace(original_caption, caption_with_meta), encoding="utf-8")
+
+    assert project_tool.report_check(root, [])["status"] == "passed"
+
+    report.write_text(
+        report.read_text(encoding="utf-8").replace(
+            "[4](../evidence/lake/validation_meta.json#/excluded)",
+            "[5](../evidence/lake/validation_meta.json#/excluded)",
+        ),
+        encoding="utf-8",
+    )
+    mismatch = project_tool.report_check(root, [])
+    assert mismatch["status"] == "failed"
+    assert _kinds(mismatch) == {"value-mismatch"}
+
+    report.write_text(
+        report.read_text(encoding="utf-8").replace(
+            "[5](../evidence/lake/validation_meta.json#/excluded)",
+            "[4](../evidence/lake/validation_meta.json#/excluded)",
+        ),
+        encoding="utf-8",
+    )
+    _outputs(monkeypatch, figures="outdated")
+    stale = project_tool.report_check(root, [])
+    assert stale["status"] == "failed"
+    assert _kinds(stale) == {"outdated-evidence"}
+    messages = [problem["message"] for item in stale["reports"] for problem in item["problems"]]
+    assert any("evidence/lake/validation_meta.json" in message for message in messages)
