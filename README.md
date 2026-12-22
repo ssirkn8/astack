@@ -49,7 +49,7 @@ Design, leakage, uncertainty, and domain fit require a person. The audit separat
 
 ## Shipped skills
 
-astack installs its own workflow skills alongside pinned upstream skills (`full-stop`, `sol-loop`, `grill-me`, `to-spec`, `to-tickets`, `unslop`, and others locked to exact commits and checksums) into the folders each agent reads (`.agents/`, `.claude/`, and `.opencode/`).
+astack installs its own workflow skills alongside pinned upstream skills (`full-stop`, `sol-loop`, `catch-up`, `grill-me`, `to-spec`, `to-tickets`, `unslop`, and others locked to exact commits and checksums) into the folders each agent reads (`.agents/`, `.claude/`, and `.opencode/`).
 
 | Skill | What it does |
 | --- | --- |
