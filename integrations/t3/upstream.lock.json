@@ -3,7 +3,7 @@
   "sources": [
     {
       "repository": "https://github.com/t3dotgg/tstack",
-      "commit": "1085050f3baed1ac724caa4a8166145fb2ac88af",
+      "commit": "b4260d887cf22bd26617cdf86847138577d46414",
       "skills": [
         "babysit-pr",
         "council",
@@ -18,7 +18,7 @@
       "files": [
         {
           "path": ".agents/skills/babysit-pr/SKILL.md",
-          "sha256": "fbe43ba3ab76a466a88ef8b46dca1b41fb8101347d24a396903849865173a6ac",
+          "sha256": "6981b0a0aac2cbe657d2e37f1e02ef697b91f0f45eedbe0c3a731334294daca0",
           "executable": false,
           "upstream_path": "skills/babysit-pr/SKILL.md"
         },
@@ -30,19 +30,19 @@
         },
         {
           "path": ".agents/skills/council/SKILL.md",
-          "sha256": "598fb2c7cdd48ddd9643cb22999e1b624c357aa6579aa0af0e7268ae16a8a164",
+          "sha256": "44c72131c024e50e781089898f104ef542f29c7dfe38e43c3c5cc733e34482f3",
           "executable": false,
           "upstream_path": "skills/council/SKILL.md"
         },
         {
           "path": ".agents/skills/file-pr/SKILL.md",
-          "sha256": "174a7ae52e3b9d17f2bd0eaf0a11a89d744d1249164ecbdb0e642359eee75b1b",
+          "sha256": "0d4e9394e0002494e4188d7694614ce5c7711f3fe126cc872d119afbb61070f9",
           "executable": false,
           "upstream_path": "skills/file-pr/SKILL.md"
         },
         {
           "path": ".agents/skills/full-send/SKILL.md",
-          "sha256": "ba585e47cd901506b0e2de13025b0e39bc02462c136cf27491ad3efbdfe66020",
+          "sha256": "c5881d9f60e1611969da6bb245dfaf9d0efee1b414e1bddf531c28908636423b",
           "executable": false,
           "upstream_path": "skills/full-send/SKILL.md"
         },
@@ -54,7 +54,7 @@
         },
         {
           "path": ".agents/skills/full-stop/SKILL.md",
-          "sha256": "091dcabfcba73e009ddb8e32c498a993a6bb60f8c223d3e21e917f4e52ab9939",
+          "sha256": "47845d55b7fadc34205e7f58ed79188b14bd2110bf057cd48c65fd458d0cdb04",
           "executable": false,
           "upstream_path": "skills/full-stop/SKILL.md"
         },
@@ -66,7 +66,7 @@
         },
         {
           "path": ".agents/skills/leaving-pr-comments/SKILL.md",
-          "sha256": "1d110343022d0514c101dd942286cce10d6b9f5bd5b899f5a0530620d34cd295",
+          "sha256": "ea7bb2e542d7eff5e60c14d947ddab2cf3ddf58896a632f69ef4a52c938691fd",
           "executable": false,
           "upstream_path": "skills/leaving-pr-comments/SKILL.md"
         },
@@ -78,7 +78,7 @@
         },
         {
           "path": ".agents/skills/modernize/SKILL.md",
-          "sha256": "6172d774c46f535367086da90db1b0aaaaac969ed05ff040444f9afa9a6b1552",
+          "sha256": "7b721c6c4b73ea123da00afa914f02fc098e685e4551203748d8c60804ab8fa6",
           "executable": false,
           "upstream_path": "skills/modernize/SKILL.md"
         },
@@ -90,7 +90,7 @@
         },
         {
           "path": ".agents/skills/sol-loop/SKILL.md",
-          "sha256": "1db1eb4c4a156ee666070e9a12623d520cd1bd9b19c3fc21003fe5a440ba0b10",
+          "sha256": "b3e54c63e2652fca17f816e7441c5eaceb4b1cb7e139b740803bac32423cb49f",
           "executable": false,
           "upstream_path": "skills/sol-loop/SKILL.md"
         },
@@ -110,7 +110,7 @@
     },
     {
       "repository": "https://github.com/mattpocock/skills",
-      "commit": "4ae2317ddb22b046e26455e4f9c9b3aaaf62212d",
+      "commit": "6634aff3416b6cd9cc6ac825ab68349096ff35eb",
       "skills": [
         "grill-me",
         "grilling",
@@ -132,7 +132,7 @@
         },
         {
           "path": ".agents/skills/grilling/SKILL.md",
-          "sha256": "a146842ed93ca43d833550fa9adf02e58cb63c83fea9d4b4522995b82242d4e2",
+          "sha256": "f0596f6b01bf15857a2f237f1243cb70e38663d6bf44f13955c83fb0263ca5bb",
           "executable": false,
           "upstream_path": "skills/productivity/grilling/SKILL.md"
         },
@@ -156,7 +156,7 @@
         },
         {
           "path": ".agents/skills/to-tickets/SKILL.md",
-          "sha256": "56ec23c5b2782785d4e65bff9e315b6d3aeb4ef977c174a219e99489fada1995",
+          "sha256": "d952e2e773ace0bf72e06356d37e375f06e7e89c6071668699b3f6dffb3543c1",
           "executable": false,
           "upstream_path": "skills/engineering/to-tickets/SKILL.md"
         },
@@ -176,7 +176,7 @@
     },
     {
       "repository": "https://github.com/cursor/plugins",
-      "commit": "2f87c854fe3e2fcda44ca86b46ede35aad3c46b7",
+      "commit": "0e62c9820c8b4a4b755e5fd3d7942635298fdd4d",
       "skills": [
         "unslop"
       ],
