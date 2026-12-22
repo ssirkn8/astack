@@ -13,7 +13,7 @@ Inside T3 Code, Claude Code, Codex, OpenCode, or Pi, state your goal in plain En
 | "Record this new dataset and baseline a reproducible run" | `AGENTS.md` data and science rules | `astack run checksum`, `data/sources.yml`, and `just reproduce --promote` |
 | "Write a report summarizing the current results" | `ds-report-generation` | `just report-check` (JSON-pointer values and saved figures) |
 | "Audit this repo and file the findings" | `ds-repo-audit` | `just ship-ready` and `astack run file-audit` |
-| "Review sign-off is done. Full stop." | `full-stop` and `sol-loop` | Opens a reviewed PR without merging (`just review` stays human-only) |
+| "Review sign-off is done. Sol loop, then full stop." | `sol-loop` and `full-stop` | `sol-loop` reviews the diff when a second model is available, then `full-stop` opens a PR without merging (`just review` stays human-only) |
 | "Build a clean public export" | `publish-public` | `astack run export-public` (allowlisted, secret-scanned, history-free) |
 | "Upgrade astack to the latest release" | `astack-upgrade` | `astack run upgrade` (dry-run `plan_digest` before any write) |
 

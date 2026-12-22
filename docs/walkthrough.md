@@ -179,9 +179,9 @@ Click **Sign off** in the notebook, commit `.astack/reviews/analysis.json`, run 
 
 If you pushed `main` to a GitHub remote (with `gh` authenticated) and worked on a feature branch, hand the PR back to your agent:
 
-> Review sign-off is done. Full stop.
+> Review sign-off is done. Sol loop, then full stop.
 
-- In **T3 Code**, `full-stop` runs `sol-loop` cross-model review against a second model provider and leaves a clean PR open for you to merge.
+- In **T3 Code**, `sol-loop` runs cross-model review with a second model, then `full-stop` leaves a clean PR open for you to merge.
 - In **Claude Code**, `full-stop` prepares the PR and stops without merging. If no second model is configured for `sol-loop`, it reports that plainly instead of faking a review.
 
 ---
