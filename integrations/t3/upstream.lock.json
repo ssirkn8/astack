@@ -6,6 +6,7 @@
       "commit": "b4260d887cf22bd26617cdf86847138577d46414",
       "skills": [
         "babysit-pr",
+        "catch-up",
         "council",
         "file-pr",
         "full-send",
@@ -27,6 +28,12 @@
           "sha256": "90393f85b95b78bff1b039744bdfb09dc88ff2b430e1c3df687ee6f449c97214",
           "executable": true,
           "upstream_path": "skills/babysit-pr/scripts/pr-wait"
+        },
+        {
+          "path": ".agents/skills/catch-up/SKILL.md",
+          "sha256": "da480666b63dcb371ba14f9d0c170797e842f0d40488ea2aebaf54cf742be4c7",
+          "executable": false,
+          "upstream_path": "skills/catch-up/SKILL.md"
         },
         {
           "path": ".agents/skills/council/SKILL.md",

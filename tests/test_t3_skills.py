@@ -21,7 +21,7 @@ def test_stdlib_wrapper_verifies_without_the_package():
         capture_output=True,
         text=True,
     )
-    assert json.loads(result.stdout)["verified_files"] == 26
+    assert json.loads(result.stdout)["verified_files"] == 27
 
 
 def test_pinned_dependency_closure_and_helpers():
@@ -39,6 +39,7 @@ def test_pinned_dependency_closure_and_helpers():
         "sol-loop",
         "file-pr",
         "babysit-pr",
+        "catch-up",
         "takeover",
         "modernize",
         "leaving-pr-comments",

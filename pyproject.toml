@@ -26,6 +26,7 @@ packages = ["src/astack"]
 "workflow/validation_session.py" = "astack/assets/workflow/validation_session.py"
 "workflow/components.json" = "astack/assets/workflow/components.json"
 ".agents/skills/babysit-pr" = "astack/assets/.agents/skills/babysit-pr"
+".agents/skills/catch-up" = "astack/assets/.agents/skills/catch-up"
 ".agents/skills/council" = "astack/assets/.agents/skills/council"
 ".agents/skills/file-pr" = "astack/assets/.agents/skills/file-pr"
 ".agents/skills/full-send" = "astack/assets/.agents/skills/full-send"
