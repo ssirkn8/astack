@@ -1,6 +1,8 @@
-<img src="assets/icon.svg" width="96" height="96" alt="astack icon">
+<p align="center">
+  <img src="assets/icon.svg" width="96" height="96" alt="astack icon">
+</p>
 
-# astack
+<h1 align="center">astack</h1>
 
 Coding agents move fast, but by default they leave no trail. Raw inputs get edited in place, sources go undocumented, and reported numbers drift from the code that produced them.
 
