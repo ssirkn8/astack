@@ -25,6 +25,110 @@ _REQUIRED = ("data_products", "human_outputs", "validation", "machine_evidence")
 _CONTROL_DIRS = {".astack", ".git", ".venv", ".opencode", ".pi"}
 _SENSITIVE = {".env", ".envrc", "credentials.json", "secrets.yml", "secrets.yaml"}
 _PROGRESS_FIELDS = {"status", "evidence"}
+_UNCONFIRMED_BLOCKER = "Headline outputs and required validation need human confirmation."
+
+
+def _reconfirmation_blocker(
+    analysis_key: str,
+    expected_digest: str,
+    receipt: dict[str, Any] | None,
+    *,
+    is_project: bool = False,
+) -> str:
+    label = f"Project ({analysis_key!r})" if is_project else f"Analysis {analysis_key!r}"
+    recorded_digest = receipt.get("definition_digest") if isinstance(receipt, dict) else None
+    has_recorded = isinstance(recorded_digest, str) and bool(recorded_digest.strip())
+    has_evidence = (
+        isinstance(receipt, dict)
+        and isinstance(receipt.get("evidence"), str)
+        and bool(receipt["evidence"].strip())
+    )
+    if recorded_digest == expected_digest and not has_evidence:
+        detail = (
+            "reconfirmation_required: missing confirmation evidence, "
+            f"expected definition_digest {expected_digest}"
+        )
+    elif has_recorded:
+        detail = (
+            f"reconfirmation_required: recorded digest {recorded_digest}, "
+            f"expected definition_digest {expected_digest}"
+        )
+    else:
+        detail = f"reconfirmation_required: expected definition_digest {expected_digest}"
+    return f"{label} headline outputs lack a matching persisted confirmation receipt ({detail})."
+
+
+def _unconfirmed_analyses_blocker(names: list[str]) -> str:
+    if len(names) == 1:
+        return (
+            "Headline outputs and required validation need human confirmation "
+            f"for analysis {names[0]!r}."
+        )
+    return (
+        "Headline outputs and required validation need human confirmation "
+        f"for analyses: {', '.join(names)}."
+    )
+
+
+def _unbound_coverage_blocker(unbound_outputs: list[str], unbound_validation: list[str]) -> str:
+    if unbound_outputs and unbound_validation:
+        return (
+            f"Unbound required outputs ({', '.join(unbound_outputs)}) and validation "
+            f"({', '.join(unbound_validation)}) are not covered by any declared analysis "
+            "and need human confirmation."
+        )
+    if unbound_outputs:
+        return (
+            "Unbound required outputs are not covered by any declared analysis and need "
+            f"human confirmation: {', '.join(unbound_outputs)}."
+        )
+    return (
+        "Unbound required validation entries are not covered by any declared analysis "
+        f"and need human confirmation: {', '.join(unbound_validation)}."
+    )
+
+
+def _replace_blocker(blockers: list[str], target: str, replacements: list[str]) -> list[str]:
+    updated: list[str] = []
+    for blocker in blockers:
+        if blocker == target:
+            updated.extend(replacements)
+        else:
+            updated.append(blocker)
+    return updated
+
+
+def _declared_bindings(
+    definitions: dict[str, Any], bindings: dict[str, Any]
+) -> tuple[set[str] | None, set[str] | None]:
+    """Collect declared output and validation bindings, or None where bindings are malformed."""
+    bound_outputs: set[str] | None = set()
+    bound_validation: set[str] | None = set()
+    for entry in bindings.values():
+        if not isinstance(entry, dict):
+            return None, None
+        entry_outputs = entry.get("outputs")
+        if isinstance(entry_outputs, list) and all(isinstance(item, str) for item in entry_outputs):
+            if bound_outputs is not None:
+                bound_outputs.update(entry_outputs)
+            for out_id in entry_outputs:
+                out_def = definitions.get(out_id)
+                if isinstance(out_def, dict) and isinstance(out_def.get("validation"), list):
+                    for val_id in out_def["validation"]:
+                        if isinstance(val_id, str) and bound_validation is not None:
+                            bound_validation.add(val_id)
+        else:
+            bound_outputs = None
+            bound_validation = None
+        entry_validation = entry.get("validation", [])
+        if isinstance(entry_validation, list) and all(
+            isinstance(item, str) for item in entry_validation
+        ):
+            if bound_validation is not None:
+                bound_validation.update(entry_validation)
+        else:
+            bound_validation = None
+    return bound_outputs, bound_validation
 
 
 def output_contract_digest(contract: dict[str, Any]) -> str:
@@ -96,6 +200,8 @@ def _registry_contract(
         and isinstance(validations, dict)
         and isinstance(bindings, dict)
     )
+    if analysis is not None and (not isinstance(analysis, str) or not analysis):
+        raise ValueError("Scientific analysis keys must be non-empty strings")
     binding = (
         bindings.get(analysis)
         if analysis is not None
@@ -189,7 +295,18 @@ def _registry_contract(
         add_item("machine_evidence", definition, state)
     if not isinstance(confirmations, dict):
         raise ValueError("Scientific confirmations must be a mapping")
-    confirmation = confirmations.get(analysis or "project")
+    # When an analysis is named "project", confirmations.project belongs to that analysis
+    # rather than acting as a whole-project receipt.
+    confirmation = (
+        None
+        if analysis is None and "project" in bindings
+        else confirmations.get(analysis or "project")
+    )
+    declared_bound_outputs, declared_bound_validation = (
+        _declared_bindings(definitions, bindings) if analysis is None else (None, None)
+    )
+    valid_analyses = sorted(key for key in bindings if isinstance(key, str) and key)
+    invalid_analysis_keys = [key for key in bindings if not isinstance(key, str) or not key]
     contract = {
         "schema_version": 1,
         "analysis": analysis or "project",
@@ -200,7 +317,10 @@ def _registry_contract(
         "outputs": sections,
         "explicit_plans": explicit_plans,
         "context": binding.get("context", registry.get("context")),
-        "contributing_analyses": sorted(bindings),
+        "contributing_analyses": valid_analyses,
+        "invalid_analysis_keys": invalid_analysis_keys,
+        "declared_bound_outputs": declared_bound_outputs,
+        "declared_bound_validation": declared_bound_validation,
     }
     return contract, path
 
@@ -218,6 +338,12 @@ def output_contract_state(root: Path, analysis: str | None = None) -> dict[str, 
     Only the audit may treat those differently. Everyone else reads the summary, where planned
     items are ordinary blockers.
     """
+    return _output_contract_state(root, analysis)[0]
+
+
+def _output_contract_state(
+    root: Path, analysis: str | None = None
+) -> tuple[dict[str, Any], str | None]:
     root = Path(root).resolve()
     result: dict[str, Any] = {
         "path": None,
@@ -240,23 +366,23 @@ def output_contract_state(root: Path, analysis: str | None = None) -> dict[str, 
     if not root.is_dir():
         result.update(declaration="unknown", status="unknown")
         result["blockers"].append("Linked worktree is unavailable.")
-        return result
+        return result, None
     try:
         with config_path.open("rb") as stream:
             config = tomllib.load(stream)
     except FileNotFoundError:
-        return result
+        return result, None
     except (OSError, tomllib.TOMLDecodeError) as exc:
         result.update(declaration="unknown", status="unknown")
         result["blockers"].append(f"Project configuration unavailable or malformed: {exc}")
-        return result
+        return result, None
     if "output_contract" in config:
         result.update(declaration="declared", status="unknown")
         result["blockers"].append(
             "[output_contract] single-file contracts were removed. Move the contract into "
             "[scientific_outputs] as described in docs/scientific-outputs.md."
         )
-        return result
+        return result, None
     declaration = config.get("scientific_outputs")
     if declaration is None:
         if analysis is not None:
@@ -265,7 +391,7 @@ def output_contract_state(root: Path, analysis: str | None = None) -> dict[str, 
                 f"Analysis {analysis!r} was named, but this project declares no "
                 "[scientific_outputs] registry."
             )
-        return result
+        return result, None
     result.update(declaration="declared", status="unknown")
     try:
         if not isinstance(declaration, dict):
@@ -282,21 +408,21 @@ def output_contract_state(root: Path, analysis: str | None = None) -> dict[str, 
         # A named analysis must exist: a mistyped key would otherwise check nothing.
         result.update(analysis=analysis)
         result["blockers"].append(str(exc))
-        return result
+        return result, None
     except Exception as exc:
         result["blockers"].append(f"Scientific output registry unavailable or malformed: {exc}")
-        return result
+        return result, None
     sections = contract.get("outputs")
     result["contributing_analyses"] = contract["contributing_analyses"]
     for field in ("analysis", "research_question"):
         result[field] = contract.get(field) if isinstance(contract.get(field), str) else None
     if not isinstance(sections, dict):
         result["blockers"].append("Output contract requires an outputs mapping.")
-        return result
+        return result, None
     if any(section not in (*_REQUIRED, "optional_diagnostics") for section in sections):
         # Unknown categories cannot silently hide deliverables from confirmation or validation.
         result["blockers"].append("Output contract contains unsupported output categories.")
-        return result
+        return result, None
     if (
         not isinstance(contract.get("research_question"), str)
         or not contract["research_question"].strip()
@@ -306,12 +432,13 @@ def output_contract_state(root: Path, analysis: str | None = None) -> dict[str, 
         digest = output_contract_digest(contract)
     except (TypeError, ValueError) as exc:
         result["blockers"].append(f"Scientific definition cannot be summarized: {exc}")
-        return result
+        return result, None
     if not isinstance(contract.get("deadline_mode"), bool):
         result["blockers"].append("deadline_mode must be boolean.")
     result["definition_digest"] = digest
     confirmed = contract.get("headline_outputs_confirmed") is True
     receipt = contract.get("confirmation")
+    confirmation_blocker: str | None = None
     if (
         confirmed
         and isinstance(receipt, dict)
@@ -322,14 +449,16 @@ def output_contract_state(root: Path, analysis: str | None = None) -> dict[str, 
         result["confirmation"] = "confirmed"
     elif confirmed:
         result["confirmation"] = "reconfirmation_required"
-        result["blockers"].append(
-            "Headline outputs lack a matching persisted confirmation receipt."
+        confirmation_blocker = _reconfirmation_blocker(
+            result["analysis"] or "project",
+            digest,
+            receipt if isinstance(receipt, dict) else None,
+            is_project=analysis is None,
         )
+        result["blockers"].append(confirmation_blocker)
     elif isinstance(contract.get("headline_outputs_confirmed"), bool):
         result["confirmation"] = "unconfirmed"
-        result["blockers"].append(
-            "Headline outputs and required validation need human confirmation."
-        )
+        result["blockers"].append(_UNCONFIRMED_BLOCKER)
     else:
         result["blockers"].append("headline_outputs_confirmed must be boolean.")
     identifiers: set[str] = set()
@@ -448,34 +577,97 @@ def output_contract_state(root: Path, analysis: str | None = None) -> dict[str, 
             elif status == "deferred":
                 result["optional_deferrals"].append(entry)
     if analysis is None:
-        scoped = [output_contract_summary(root, name) for name in contract["contributing_analyses"]]
-        covered_outputs = {
-            output["id"]
-            for item in scoped
-            for output in item["required_outputs"]
-            if output.get("type") is not None
-        }
-        covered_validation = {
-            validation["id"] for item in scoped for validation in item["required_validation"]
-        }
-        # Do not turn confirmations for a subset into approval of unbound scientific outputs.
-        coverage_complete = all(
-            output["id"] in covered_outputs for output in result["required_outputs"]
-        ) and all(
-            validation["id"] in covered_validation for validation in result["required_validation"]
-        )
-        if (
-            scoped
-            and coverage_complete
-            and all(item["confirmation"] == "confirmed" for item in scoped)
-        ):
-            result["confirmation"] = "confirmed"
-            result["blockers"] = [
-                blocker
-                for blocker in result["blockers"]
-                if blocker != "Headline outputs and required validation need human confirmation."
+        invalid_keys = contract["invalid_analysis_keys"]
+        # Aggregate per-analysis confirmations only when no confirmations.project receipt exists.
+        if result["confirmation"] == "unconfirmed":
+            scoped = [
+                (name, *_output_contract_state(root, name))
+                for name in contract["contributing_analyses"]
             ]
+            # Do not turn confirmations for a subset into approval of unbound scientific outputs.
+            bound_outputs = contract["declared_bound_outputs"]
+            bound_validation = contract["declared_bound_validation"]
+            unbound_outputs = (
+                sorted(
+                    output["id"]
+                    for output in result["required_outputs"]
+                    if output["id"] not in bound_outputs
+                )
+                if bound_outputs is not None
+                else []
+            )
+            unbound_validation = (
+                sorted(
+                    validation["id"]
+                    for validation in result["required_validation"]
+                    if validation["id"] not in bound_validation
+                )
+                if bound_validation is not None
+                else []
+            )
+            coverage_complete = (
+                bound_outputs is not None
+                and bound_validation is not None
+                and not unbound_outputs
+                and not unbound_validation
+            )
+            if scoped or invalid_keys:
+                drifting = [
+                    blocker
+                    for _, item, blocker in scoped
+                    if item["confirmation"] == "reconfirmation_required" and blocker is not None
+                ]
+                unconfirmed = [
+                    name for name, item, _ in scoped if item["confirmation"] == "unconfirmed"
+                ]
+                unknown: list[tuple[object, str]] = [
+                    (
+                        name,
+                        item["blockers"][0]
+                        if item["blockers"]
+                        else "confirmation state is unknown.",
+                    )
+                    for name, item, _ in scoped
+                    if item["confirmation"]
+                    not in {"confirmed", "reconfirmation_required", "unconfirmed"}
+                ]
+                unknown.extend(
+                    (key, "Scientific analysis keys must be non-empty strings.")
+                    for key in invalid_keys
+                )
+                if not drifting and not unconfirmed and not unknown and coverage_complete:
+                    result["confirmation"] = "confirmed"
+                    result["blockers"] = _replace_blocker(
+                        result["blockers"], _UNCONFIRMED_BLOCKER, []
+                    )
+                else:
+                    if drifting:
+                        result["confirmation"] = "reconfirmation_required"
+                    elif unknown:
+                        result["confirmation"] = "unknown"
+                    else:
+                        result["confirmation"] = "unconfirmed"
+                    replacements: list[str] = list(drifting)
+                    if unconfirmed:
+                        replacements.append(_unconfirmed_analyses_blocker(unconfirmed))
+                    if unbound_outputs or unbound_validation:
+                        replacements.append(
+                            _unbound_coverage_blocker(unbound_outputs, unbound_validation)
+                        )
+                    for name, detail in unknown:
+                        replacements.append(
+                            f"Analysis {name!r} confirmation could not be evaluated: {detail}"
+                        )
+                    result["blockers"] = _replace_blocker(
+                        result["blockers"], _UNCONFIRMED_BLOCKER, replacements
+                    )
+        elif invalid_keys:
+            for key in invalid_keys:
+                result["blockers"].append(
+                    f"Analysis {key!r} confirmation could not be evaluated: "
+                    "Scientific analysis keys must be non-empty strings."
+                )
     result["status"] = (
         "complete" if all_required_complete and not result["blockers"] else "incomplete"
     )
-    return result
+    return result, confirmation_blocker
