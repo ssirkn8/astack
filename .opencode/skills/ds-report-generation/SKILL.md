@@ -57,7 +57,9 @@ scientific definitions into new per-analysis contracts. Missing evidence is not 
 7. Preserve meaningful custom content.
 8. Prioritize declared, confirmed human-facing outputs over incidental diagnostics. Required QA may
    remain evidence-only when it does not materially affect interpretation.
-9. Run `just report-check`. It fails when a figure or linked number points at a missing file, a file
+9. Run `just report-check` on Markdown and Quarto analytical memos (by default it scans every
+   `.md` and `.qmd` file under `reports/` outside `figures/` and `tables/`, except `README.md`).
+   It fails when a figure or linked number points at a missing file, a file
    outside `evidence/`, `artifacts/`, `reports/figures/` or `reports/tables/`, a value that does
    not match, or an outdated or missing output (`just outputs` shows why). Rerun the pipeline
    instead of editing the number. Set `status: final` in the front matter only when it passes, because a final report
@@ -65,6 +67,33 @@ scientific definitions into new per-analysis contracts. Missing evidence is not 
 
 The check proves that cited values and figures trace to files. It does not prove that unlinked prose
 is supported, or that the science is right. Say so in the output.
+
+## Writing style
+
+- **Prose readability:** Lead paragraphs with scientific meaning over number density. Move dense
+  lookup numbers to tables, and keep internal workflow mechanics (DVC stage names, checksums, lock
+  dates, decision IDs) out of the main scientific narrative. Benchmark target-venue prose
+  conventions when drafting manuscripts.
+- **No boilerplate defensive hedging:** Never add generic defensive disclaimers (`"not an official
+  map"`, `"illustrative only"`) in figures, captions, or narrative. State clearly what the data or
+  model is, cite its source, and put real quantified limitations in Methods or Limitations.
+
+## Human review outputs
+
+Keep Markdown and CSV/JSON as the Git source of truth. `just report-check` is intended for short
+Markdown and Quarto analytical memos and validates cited links and figures across every `.md` and
+`.qmd` file discovered under `reports/`. Full journal manuscripts may instead be assembled via
+programmatic template-fill from verified data and Markdown sources (keep manuscript sources outside
+`reports/` if they are not meant for default `just report-check` discovery).
+
+When a person reviews or edits content, treat compiled review artifacts as first-class outputs:
+
+- **Tables:** provide formatted `.xlsx` companions for non-trivial tables that a human reviews or
+  fills, then read human edits and answers back into the Git-tracked CSV or YAML sources.
+- **Prose drafts:** provide versioned `.docx` drafts (never overwriting prior review rounds) with
+  figures and tables in place when reviewing prose in Word, then read comments and tracked changes
+  back into the repository sources.
+- **Figures:** provide print-size `.png` previews for visual review.
 
 ## Stop conditions
 
