@@ -1,21 +1,38 @@
+# Reserve dvc.yaml for real pipeline stages. Do not add synthetic mini-world VERIFY stages
+# here: run synthetic verification suites under `pytest -m verify` with `tmp_path` so feature
+# branches do not conflict on dvc.lock or bloat [outputs].components.
+#
 # DVC labels each output current or outdated from the checksums of its stage's deps.
-# A dep left out here cannot make an output outdated, so keep deps coarse: the whole package,
-# the stage's script, its parameters, uv.lock and .python-version. Narrow them only on purpose.
+# Coarse `src/ds_project` is fine for small pipelines alongside the stage script, parameters,
+# uv.lock, and .python-version. For expensive pipelines, narrow deps to the subpackages or
+# modules the stage uses, declaring every runtime dependency including package `__init__.py`
+# files (such as `src/ds_project/__init__.py` and `src/ds_project/model/`), shared config,
+# and inputs read through native libraries. `just reproduce` traces Python-level reads to
+# catch omissions (native libraries outside derived folders bypass Python hooks), and
+# `just review` selects each step's code files from its declared deps, so narrowing avoids
+# unnecessary reruns and preserves incremental sign-offs. Keep [outputs].components coarse
+# at the domain level rather than creating one component per micro-stage or ticket.
 # pyproject.toml is left out by default: uv.lock already captures package dependencies, while
 # tracking pyproject.toml would trigger unnecessary stage reruns and review sign-off resets on
-# non-runtime edits (such as ruff, ty or pytest config). Add pyproject.toml explicitly if needed.
-# `cache: false` keeps outputs out of the DVC cache. Pipelines here never store data.
+# non-runtime edits (such as ruff, ty, or pytest config). Add pyproject.toml explicitly if needed.
+#
+# `cache: false` avoids duplicating fast or small outputs in the local DVC cache, but DVC
+# deletes stage outputs before re-running, leaving no cached fallback if a retry is interrupted.
+# For long-running stages, set `cache: true` (uses the local DVC cache with no remote needed)
+# or split the work into smaller resumable stages. Recovery requires a prior cached run, so
+# preserve existing uncached outputs before the first rerun after switching to `cache: true`.
+#
 # Declare every file a stage writes. A stage that reads an undeclared file under evidence/,
-# artifacts/, reports/, data/interim/ or data/processed/ is labeled unknown. `just reproduce` runs
-# each stage and flags files it reads or writes that this file does not declare. While a stage
-# runs, derived files it does not declare are unreadable, so any library reading one fails.
+# artifacts/, reports/, data/interim/, or data/processed/ is labeled unknown. `just reproduce`
+# runs each stage and flags files it reads or writes that this file does not declare. While a
+# stage runs, derived files it does not declare are unreadable, so any library reading one fails.
 # Run `just reproduce` to run stale stages and `just outputs` to see each output's label.
 stages: {}
 # stages:
 #   analyze:
 #     cmd: uv run --locked python scripts/analyze.py
 #     deps:
-#       - src/ds_project
+#       - src/ds_project # narrow to subpackages like src/ds_project/model/ for heavy pipelines
 #       - scripts/analyze.py
 #       - data/raw
 #       - uv.lock
@@ -24,6 +41,6 @@ stages: {}
 #       - params.yaml:
 #     outs:
 #       - data/processed/analysis/result.parquet:
-#           cache: false
+#           cache: false # set cache: true on long-running stages for local recovery
 #       - reports/figures/analysis/fig1.png:
 #           cache: false

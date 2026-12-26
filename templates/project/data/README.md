@@ -68,6 +68,41 @@ Because `/data/raw` is gitignored, new Data Science projects default to limited 
 - **Acquisition (`just acquire`):** runs `[acquisition] command` from `.astack/project.toml` inside an isolated `$ASTACK_ACQUISITION_DIR`. Requires `data/raw/` to be read-only first, moves newly staged files in as read-only without overwriting existing paths, and leaves original snapshots untouched on failure.
 - **Reproduction (`just reproduce`):** consumes retained local inputs only and never downloads mutable upstream data.
 
+### Idempotent acquisition and manual portals
+
+- **Make `[acquisition].command` idempotent.** Staged acquisition allows new files to land inside existing real parent directories in `data/raw/`, but fails if `$ASTACK_ACQUISITION_DIR` contains a snapshot file path that already exists in `data/raw/`. Check `data/raw/` first and skip snapshot files that are already present instead of re-downloading or re-staging them.
+- **Avoid volatile metadata inside checksummed directories.** Do not write run timestamps, download logs, or temporary files inside raw directories hashed with `sha256-tree-v2`, because changing any file breaks raw immutability checks. Store access dates and retrieval notes in `data/sources.yml` instead.
+- **Manual-download portals.** When a portal requires login or blocks automated fetches, direct manual placement is an explicit exception performed in the canonical checkout (not a linked worktree where `data/raw` is a symlink). Download the snapshot manually, place it in the canonical checkout's `data/raw/` without modifying existing files (temporarily unlocking only the target parent directory if `data/raw/` is already read-only), lock it read-only with `chmod -R a-w data/raw`, hash it with `astack run checksum data/raw/<path>`, and document the manual steps in `data/sources.yml`:
+
+```yaml
+schema_version: 2
+sources:
+  portal_export:
+    title: Regional clinic panel (2026 release)
+    path: data/raw/portal-export/clinic-panel-2026.csv
+    origin: https://portal.example.org/exports
+    provider: Example Health Portal
+    access_date: "2026-01-15"
+    version: "2026-01-release"
+    raw_checksum: sha256:<digest-from-astack-run-checksum>
+    retrieval: "Log in with an institutional account, open Exports, select Panel 2026 in CSV (UTF-8), and save to data/raw/portal-export/clinic-panel-2026.csv."
+    allowed_outputs:
+      - internal-analysis
+      - aggregate-tables
+    license:
+      status: known
+      value: Institutional data use agreement
+    sensitivity:
+      status: known
+      value: restricted
+    redistribution:
+      status: known
+      value: Prohibited without provider approval
+    citation:
+      status: known
+      value: "Example Health Portal (2026). Regional clinic panel, 2026-01-release."
+```
+
 ## External Sources Kept in Place (`storage: in_place`)
 
 Snapshot sources into `data/raw/` by default. Any local source kept outside `data/raw/` (such as a curated file in `data/manual/`) must be committed in this repository, never left in an ignored directory, behind or containing a symlink, or inside or containing a nested repository or submodule. Keep a source outside the repository only for one of two recorded reasons:

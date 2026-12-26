@@ -18,7 +18,7 @@ reports/tables/<c>/    report tables
 scratch/               disposable local work, never counts as evidence
 ```
 
-Every output directory is scoped by component name (`<c>`, declared in `[outputs] components` in `.astack/project.toml`) so separate analyses do not overwrite each other.
+Every output directory is scoped by component name (`<c>`, declared in `[outputs] components` in `.astack/project.toml`) so separate analyses do not overwrite each other. Keep `[outputs].components` coarse at the domain level (matching real output domains such as `exposure`, `mortality`, or `sensitivity` rather than one component per micro-stage or ticket). Creating a component for every small stage fragments output folders and adds tracking overhead without improving isolation.
 
 **Worktree isolation.** You can run multiple agents in parallel Git worktrees safely:
 
@@ -65,8 +65,41 @@ This writes `data/source-verification/<source-id>.json` with the source ID, decl
 
 Acquisition and reproduction are deliberately separate:
 
-- `just acquire` (`astack run acquire`) runs `[acquisition] command` from `.astack/project.toml`. It is the only step allowed to add files to `data/raw/`. Acquisition is staged: astack passes an empty `$ASTACK_ACQUISITION_DIR`, requires `data/raw/` to already be read-only, and moves newly staged files into `data/raw/` as read-only without copying existing raw trees or overwriting existing paths.
+- `just acquire` (`astack run acquire`) runs `[acquisition] command` from `.astack/project.toml`. It is the standard automated path for adding files to `data/raw/` (manual-download portals are the documented exception below). Acquisition is staged: astack passes an empty `$ASTACK_ACQUISITION_DIR`, requires `data/raw/` to already be read-only, and moves newly staged files into `data/raw/` as read-only without copying existing raw trees or overwriting existing paths.
 - `just reproduce` (`astack run reproduce`) consumes only inputs that already exist. It never downloads remote data and never runs `dvc pull`.
+
+**Idempotent acquisition.** Staged acquisition allows new files to land inside existing real parent directories in `data/raw/`, but fails if `$ASTACK_ACQUISITION_DIR` contains a snapshot file path that already exists in `data/raw/`. Write `[acquisition].command` to be idempotent: inspect `data/raw/` before fetching and skip snapshot files that are already present instead of re-staging them into `$ASTACK_ACQUISITION_DIR`. Do not write volatile timestamps, download logs, or temporary files inside directories checksummed with `sha256-tree-v2`, because any extra or modified byte fails raw immutability checks. Keep access dates and download notes in `data/sources.yml` instead.
+
+**Manual-download portals.** When an upstream portal requires interactive login or blocks automated fetches, direct manual placement is an explicit exception performed in the canonical checkout (not a linked worktree where `data/raw` is a symlink). Download the file manually, place the new snapshot in the canonical checkout's `data/raw/` without altering existing files (temporarily unlocking only the target parent directory if `data/raw/` is already read-only), lock it read-only with `chmod -R a-w data/raw`, compute `astack run checksum data/raw/<path>`, and record the snapshot plus manual `retrieval` steps in `data/sources.yml`:
+
+```yaml
+schema_version: 2
+sources:
+  portal_export:
+    title: Regional clinic panel (2026 release)
+    path: data/raw/portal-export/clinic-panel-2026.csv
+    origin: https://portal.example.org/exports
+    provider: Example Health Portal
+    access_date: "2026-01-15"
+    version: "2026-01-release"
+    raw_checksum: sha256:<digest-from-astack-run-checksum>
+    retrieval: "Log in with an institutional account, open Exports, select Panel 2026 in CSV (UTF-8), and save to data/raw/portal-export/clinic-panel-2026.csv."
+    allowed_outputs:
+      - internal-analysis
+      - aggregate-tables
+    license:
+      status: known
+      value: Institutional data use agreement
+    sensitivity:
+      status: known
+      value: restricted
+    redistribution:
+      status: known
+      value: Prohibited without provider approval
+    citation:
+      status: known
+      value: "Example Health Portal (2026). Regional clinic panel, 2026-01-release."
+```
 
 ## External sources verified in place (`storage: in_place`)
 
@@ -137,7 +170,7 @@ A rerun is marked `verified` only when every declared output matches the promote
 In a DVC project, `just outputs` (`astack run outputs`) labels every output `current`, `outdated`, `missing`, or `unknown` along with the reason.
 
 - An output is `current` when its stage's `deps`, `params`, and `outs` in `dvc.yaml` still match `dvc.lock` and its last run passed dependency checks.
-- Keep `dvc.yaml` deps coarse (for example your whole `src/<pkg>` package, the stage script, `data/raw`, `uv.lock`, and `.python-version`) and set `cache: false` on outputs so DVC tracks staleness without duplicating large files. `pyproject.toml` is left out by default because `uv.lock` already captures package dependencies while non-runtime edits in `pyproject.toml` would trigger unnecessary reruns and review resets.
+- Coarse `src/<pkg>` in `deps:` is fine for small pipelines alongside the stage script, `data/raw`, `uv.lock`, and `.python-version`. `pyproject.toml` is left out by default because `uv.lock` already captures package dependencies while non-runtime edits in `pyproject.toml` would trigger unnecessary reruns and review resets.
 - astack queries DVC's resolved pipeline graph, so `foreach`, `matrix`, `wdir`, and `.dvcignore` behave as DVC sees them.
 - Frozen stages and stages that read undeclared files under `data/interim/`, `data/processed/`, `evidence/`, `artifacts/`, `reports/figures/`, `reports/tables/`, or `scratch/` are labeled `unknown`. Staleness propagates downstream, and `unknown` wins.
 
@@ -148,6 +181,27 @@ During `just reproduce`, astack runs DVC stages one at a time in pipeline order 
 3. **Other Python reads.** A hook loaded into Python processes records opened and imported project files outside `deps` (`.pyc` files map back to their `.py` source). Native libraries that bypass Python's file hooks outside derived directories are not seen by this hook.
 
 Any undeclared read or write is a P1 finding and marks the stage's outputs and everything downstream as `unknown`. Running plain `dvc repro` directly leaves stages marked `unchecked` (P2) until `just reproduce` runs them.
+
+### Subpackage `deps:` and coarse `[outputs].components`
+
+Coarse `src/<pkg>` works for fast pipelines, but on multi-hour pipelines it forces unrelated reruns and resets `just review` sign-offs whenever any file under `src/<pkg>` changes. For expensive pipelines, narrow `deps:` to the subpackages or modules the stage uses, declaring every runtime dependency including package `__init__.py` files (for example `src/<pkg>/__init__.py` and `src/<pkg>/model/`), shared config, and any files read through native libraries. During `just reproduce`, Python import and file-open tracing catches omissions that pass through Python's file hooks and marks those stages `unknown`, though native libraries reading files outside derived folders bypass Python hooks and non-Python stages are not traced. Because `just review` selects each step's code files from its declared `deps` (alongside the stage definition, resolved parameters, and shared-file membership), narrowed `deps:` avoids unrelated reruns and preserves incremental sign-offs for untouched stages.
+
+Keep `[outputs].components` coarse at the domain level so component directories reflect real output domains rather than mirroring every micro-stage or ticket 1-to-1.
+
+### Long stages and `cache: false`
+
+Setting `cache: false` on DVC outputs avoids duplicating fast or small files in the local cache, but it carries a recovery tradeoff: DVC deletes a stage's declared outputs before re-running the stage. If a retry is interrupted or fails partway through, `cache: false` leaves no cached copy to restore.
+
+For heavy or long-running stages, choose one of two patterns:
+
+- Enable local caching on those outputs by setting `cache: true` (no DVC remote is required). DVC stores prior outputs in the machine-local private cache configured in `.dvc/config.local`, where `just dvc-cache-status` inspects usage, `just dvc-cache-gc` previews cleanup, and `astack run dvc-cache gc --apply` prunes unused objects. Recovery requires a prior cached run: when switching an existing stage from `cache: false` to `cache: true`, preserve any expensive uncached outputs before the first rerun because DVC deletes them before executing the stage. astack still never runs `dvc pull` or `dvc push` automatically.
+- Split the heavy stage into smaller, resumable stages with explicit intermediate outputs under `data/interim/<component>/`.
+
+### Synthetic mini-world `VERIFY` suites
+
+For blinded, slow, or restricted-data projects, implement the `VERIFY` tier as a small synthetic fixture world with hand-worked answer keys computed independently of the code under test. Run the suite under `pytest -m verify` using pytest's `tmp_path` for temporary outputs and shared read-only fixtures for the synthetic inputs.
+
+Do not add synthetic verification stages to production `dvc.yaml`. Reserve `dvc.yaml` for real pipeline stages. Adding synthetic stages to `dvc.yaml` causes `dvc.lock` merge conflicts across parallel feature branches, bloats `[outputs].components`, and breaks `just ship-ready` in feature worktrees that do not hold synthetic outputs.
 
 ## Non-Python and command-engine pipelines
 
