@@ -181,14 +181,84 @@ def test_named_analysis_without_a_registry_fails(tmp_path: Path) -> None:
 def test_named_analysis_whose_definition_changed_needs_reconfirmation(tmp_path: Path) -> None:
     target = _project(tmp_path)
     definitions, _ = _declare_scientific_outputs(target)
+    old_digest = project_tool.output_contract_summary(target, "main")["definition_digest"]
     registry = yaml.safe_load(definitions.read_text(encoding="utf-8"))
     registry["outputs"]["depth-figure"]["description"] = "A different figure."
     definitions.write_text(yaml.safe_dump(registry), encoding="utf-8")
 
     summary = project_tool.audit(target, output_scope="main")["output_contract"]
+    findings = _scoped_findings(target, "main")
 
     assert summary["confirmation"] == "reconfirmation_required"
-    assert _scoped_findings(target, "main")
+    assert findings
+    assert any(
+        "'main'" in finding
+        and "reconfirmation_required" in finding
+        and old_digest in finding
+        and summary["definition_digest"] in finding
+        for finding in findings
+    )
+
+
+def test_project_level_audit_reports_drifting_analysis_and_unbound_outputs(tmp_path: Path) -> None:
+    target = _project(tmp_path)
+    definitions, progress_path = _declare_scientific_outputs(target)
+    registry = yaml.safe_load(definitions.read_text(encoding="utf-8"))
+    registry["analyses"] = {
+        "figures": {"outputs": ["depth-figure"]},
+        "data": {"outputs": ["clean-depths"]},
+    }
+    definitions.write_text(yaml.safe_dump(registry), encoding="utf-8")
+
+    progress = yaml.safe_load(progress_path.read_text(encoding="utf-8"))
+    progress["confirmations"] = {
+        name: {
+            "definition_digest": project_tool.output_contract_summary(target, name)[
+                "definition_digest"
+            ],
+            "evidence": f"Human confirmed {name}.",
+        }
+        for name in ("figures", "data")
+    }
+    progress_path.write_text(yaml.safe_dump(progress), encoding="utf-8")
+    assert _registry_findings(target) == []
+
+    old_digest = progress["confirmations"]["figures"]["definition_digest"]
+    registry["outputs"]["depth-figure"]["description"] = "Changed figure description."
+    definitions.write_text(yaml.safe_dump(registry), encoding="utf-8")
+    new_digest = project_tool.output_contract_summary(target, "figures")["definition_digest"]
+
+    drifted_audit = project_tool.audit(target)
+    assert drifted_audit["output_contract"]["confirmation"] == "reconfirmation_required"
+    findings = _registry_findings(target)
+    assert len(findings) == 1
+    message = str(findings[0]["message"])
+    assert "'figures'" in message
+    assert "reconfirmation_required" in message
+    assert old_digest in message
+    assert new_digest in message
+    assert "'data'" not in message
+
+    # Reconfirm figures, then add an unbound output with complete evidence.
+    progress["confirmations"]["figures"]["definition_digest"] = new_digest
+    registry["outputs"]["unbound-table"] = {
+        "type": "table",
+        "role": "review",
+        "description": "Not bound to any analysis.",
+    }
+    definitions.write_text(yaml.safe_dump(registry), encoding="utf-8")
+    progress["outputs"]["unbound-table"] = {
+        "status": "complete",
+        "evidence": ["reports/qa/figure.txt"],
+    }
+    progress_path.write_text(yaml.safe_dump(progress), encoding="utf-8")
+
+    unbound_audit = project_tool.audit(target)
+    assert unbound_audit["output_contract"]["confirmation"] == "unconfirmed"
+    unbound_findings = _registry_findings(target)
+    assert len(unbound_findings) == 1
+    assert "unbound-table" in str(unbound_findings[0]["message"])
+    assert "Unbound" in str(unbound_findings[0]["message"])
 
 
 def test_ship_ready_passes_the_analysis_to_the_audit(tmp_path: Path) -> None:
@@ -291,8 +361,8 @@ def _break_registry(definitions: Path, progress: Path) -> None:
         (_drop_confirmation, "main", "need human confirmation"),
         (_drop_confirmation, None, "need human confirmation"),
         (_edit_definition, "main", "lack a matching persisted confirmation"),
-        (_edit_definition, None, "need human confirmation"),
-        (_add_uncovered_output, None, "need human confirmation"),
+        (_edit_definition, None, "reconfirmation_required"),
+        (_add_uncovered_output, None, "extra"),
         (_break_registry, None, "unavailable or malformed"),
         (None, "mian", "is not in the registry's analyses"),
     ],
