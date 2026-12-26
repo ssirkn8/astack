@@ -43,7 +43,35 @@ Create a new clean export or new repository. Never use a branch in a private rep
    deleting files from the export.
 6. Do not treat a successful export as source-license clearance beyond what `data/sources.yml`
    records.
-7. Validate setup and tests in the export when code is included.
+7. Validate setup and tests in the export when code is included. If an existing project includes
+   `justfile` in `[public_export] include`, note that `justfile` is project-owned and is not
+   overwritten by `astack upgrade`. Guard `.astack/` helper calls in `check`, `integration`,
+   `test-split`, and `verify` on `[ -d .astack ]` so the fallback runs only when `.astack/` is
+   absent and missing helpers in an installed project still fail validation (never use `|| true`,
+   which fails the strict `ship-ready` audit). Keep `ship-ready`, `ci-check`, and other workflow
+   recipes strict and unguarded:
+
+   ```just
+   check:
+       uv lock --check
+       uv sync --locked
+       if [ -d .astack ]; then uv run --locked python .astack/validation/validate_test_split.py --allow-empty-integration; fi
+       uv run --locked ruff format --check .
+       uv run --locked ruff check .
+       uv run --locked ty check .
+       uv run --locked pytest -m "not integration" -n logical
+
+   integration:
+       if [ -d .astack ]; then uv run --locked python .astack/validation/validate_test_split.py --allow-empty-integration; fi
+       if [ -d .astack ]; then uv run --locked python .astack/validation/run_integration.py; else if uv run --locked pytest -m integration; then :; else status=$?; if [ "$status" -ne 5 ]; then exit "$status"; fi; fi; fi
+
+   test-split:
+       if [ -d .astack ]; then uv run --locked python .astack/validation/validate_test_split.py --allow-empty-integration; else echo "Skipping test-split: .astack/ is not present."; fi
+
+   verify:
+       if [ -d .astack ]; then uv run --locked python .astack/workflow.py validate verify; else echo ".astack/ is not present, running pytest."; uv run --locked pytest; fi
+   ```
+
 8. Create or push a new repository only after explicit authorization for that destination and
    visibility. Do not treat tool permission or an unanswered question as authorization.
 
