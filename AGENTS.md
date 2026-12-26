@@ -82,4 +82,4 @@ Do not edit pinned upstream bytes or manually maintain generated copies.
 
 Use semantic versions and migration notes for breaking workflow changes. Update generated `.astack/version` files only after a successful install or upgrade.
 
-PR titles become squash subjects and must be Conventional Commits. Intermediate branch commits need not be. Release Please only drafts proposal PRs. See `docs/maintainer-releases.md`. This convention applies to astack itself, not to projects installed with astack.
+PR titles become squash subjects and must be Conventional Commits. Intermediate branch commits need not be. Release Please only drafts proposal PRs. See `docs/maintainer-releases.md`. Release Please and squash-merging apply to astack itself, not to downstream projects. Projects scaffolded with `astack new` use Conventional Commits for PR titles and commit messages with regular merge commits instead.

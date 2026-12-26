@@ -7,6 +7,7 @@ import tomllib
 from pathlib import Path
 
 import pytest
+import yaml
 from wheel_test_support import installed_wheel
 
 from astack import installation, scaffold
@@ -98,6 +99,47 @@ def test_create_project_is_lean_and_runnable(
     assert "ASTACK_AUDIT_BASE_SHA:" in checks
     assert "github.event.before" in checks
     assert checks.index(setup_just) < checks.index("- run: just ci-check")
+    pr_template = (target / ".github/pull_request_template.md").read_text(encoding="utf-8")
+    assert "## Work item" not in pr_template
+    assert "- [ ] " not in pr_template
+    for expected in (
+        "Closes #",
+        "Analysis: <key>",
+        "## Verification",
+        "just check",
+        "just integration",
+        "just ship-ready",
+        "data/raw/",
+        "data/sources.yml",
+        "secrets",
+        "leakage",
+        "durable outputs",
+        "human confirmation",
+        "deadline pressure",
+        "source-comments",
+        "pr-visuals",
+        "## Remaining risk",
+        "sol-loop",
+        "Created with <model> in <tool>.",
+    ):
+        assert expected in pr_template
+    pr_title_workflow = yaml.safe_load(
+        (target / ".github/workflows/pr-title.yml").read_text(encoding="utf-8")
+    )
+    assert set(pr_title_workflow[True]["pull_request"]["types"]) == {
+        "opened",
+        "edited",
+        "reopened",
+        "synchronize",
+    }
+    assert pr_title_workflow["permissions"] == {}
+    pr_title_step = pr_title_workflow["jobs"]["pr-title"]["steps"][0]
+    assert "github.event.pull_request.title" in pr_title_step["env"]["PR_TITLE"]
+    assert "github.event" not in pr_title_step["run"]
+    agents = (target / "AGENTS.md").read_text(encoding="utf-8")
+    assert ".github/pull_request_template.md" in agents
+    assert "gh pr create --body-file" in agents
+    assert "Conventional Commits" in agents
     manifest = json.loads((target / ".astack/manifest.json").read_text(encoding="utf-8"))
     assert manifest["workflow_version"] == scaffold.workflow_version()
     assert manifest["profile"] == "data-science"
@@ -105,6 +147,8 @@ def test_create_project_is_lean_and_runnable(
     managed_paths = {component["path"] for component in manifest["managed_components"].values()}
     assert "AGENTS.md" not in managed_paths
     assert "justfile" not in managed_paths
+    assert ".github/pull_request_template.md" not in managed_paths
+    assert ".github/workflows/pr-title.yml" not in managed_paths
     assert all(
         path == ".astack/version"
         or path.startswith(".astack/")
@@ -536,11 +580,26 @@ def test_generated_project_is_already_what_install_would_write(tmp_path: Path) -
 
 def test_install_upgrades_a_generated_project_and_keeps_owner_files(tmp_path: Path) -> None:
     target = _create(tmp_path, ["dvc"])
+    (target / "AGENTS.md").write_text("# Custom project instructions\n", encoding="utf-8")
+    (target / ".github/pull_request_template.md").write_text(
+        "# Custom PR template\n", encoding="utf-8"
+    )
+    (target / ".github/workflows/pr-title.yml").write_text(
+        "name: custom-pr-title\n", encoding="utf-8"
+    )
     _commit_all(target)
     owned = _make_older(target, _manifest(target))
     owner_files = {
         path: (target / path).read_bytes()
-        for path in ("README.md", "AGENTS.md", "justfile", "pyproject.toml", ".astack/project.toml")
+        for path in (
+            "README.md",
+            "AGENTS.md",
+            ".github/pull_request_template.md",
+            ".github/workflows/pr-title.yml",
+            "justfile",
+            "pyproject.toml",
+            ".astack/project.toml",
+        )
     }
     plan = installation.install_project(target, candidate=True)
     assert not plan["conflicts"]
@@ -554,6 +613,63 @@ def test_install_upgrades_a_generated_project_and_keeps_owner_files(tmp_path: Pa
     assert _manifest(target)["workflow_version"] == scaffold.workflow_version()
     assert all(path.read_bytes() == content for path, content in owned.items())
     assert all((target / path).read_bytes() == data for path, data in owner_files.items())
+
+
+@pytest.mark.parametrize(
+    ("title", "valid"),
+    [
+        ("feat: add check", True),
+        ("fix(core)!: preserve raw data", True),
+        ("docs: explain upgrades (#12)", True),
+        ("style: wrap long lines", True),
+        ("refactor(audit): simplify checks", True),
+        ("perf: cache checksums", True),
+        ("test: cover edge case", True),
+        ("build: update packaging", True),
+        ("ci: enforce PR titles", True),
+        ("chore(deps): bump ruff", True),
+        ("revert: undo bad change", True),
+        ("fix: $(touch pwn) `touch pwn2` \"double\" 'single' $HOME %s", True),
+        ("", False),
+        ("Add feature", False),
+        ("feature: wrong type", False),
+        ("fix:missing space", False),
+        ("fix:   ", False),
+        ("fix(): empty scope", False),
+        ("FEAT: uppercase type", False),
+        ('Revert "feat: add check"', False),
+        ("Merge pull request #12 from owner/branch", False),
+        ("fix: first\nfeat: second", False),
+        ("fix: first\n::notice::injected", False),
+        ("fix: first\rsecond", False),
+        ("bad $(touch pwn) `touch pwn2`\n::error::fake", False),
+    ],
+)
+def test_scaffold_pr_title_workflow_validates_conventional_commits(
+    tmp_path: Path, title: str, valid: bool
+) -> None:
+    workflow = yaml.safe_load(
+        Path("templates/project/.github/workflows/pr-title.yml").read_text(encoding="utf-8")
+    )
+    script = workflow["jobs"]["pr-title"]["steps"][0]["run"]
+
+    result = subprocess.run(
+        ["bash", "-c", script],
+        cwd=tmp_path,
+        env={**os.environ, "PR_TITLE": title},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert (result.returncode == 0) is valid, result.stdout + result.stderr
+    assert not (tmp_path / "pwn").exists()
+    assert not (tmp_path / "pwn2").exists()
+    if not valid:
+        lines = result.stdout.splitlines()
+        assert len(lines) == 1
+        assert lines[0].startswith("::error::")
+        assert "Conventional Commits" in lines[0]
 
 
 def test_install_preserves_an_edited_managed_skill_in_a_generated_project(
