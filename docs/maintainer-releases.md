@@ -1,6 +1,6 @@
 # Maintainer releases
 
-This guide is only for maintaining astack itself. **Projects created or installed with astack do not inherit any of it.** The scaffold adds no Release Please config, PR title check, or commit format, so downstream projects keep whatever release workflow they already use. In particular, generated projects that use verified runs should prefer regular merge commits rather than squash merges so branch run records stay in history (see [Pipeline reproduction](data-and-reproducibility.md#pipeline-reproduction)).
+This guide is only for maintaining astack itself. **Projects created or installed with astack do not inherit this release workflow.** The scaffold adds no Release Please config or squash-merge policy, so downstream projects keep whatever release workflow they already use. New projects scaffolded with `astack new` do include a project PR template and a Conventional Commit PR title check (`.github/workflows/pr-title.yml`), and generated projects that use verified runs should prefer regular merge commits rather than squash merges so branch run records stay in history (see [Pipeline reproduction](data-and-reproducibility.md#pipeline-reproduction)).
 
 ## Everyday PR titles
 

@@ -123,6 +123,16 @@ Supported | Concern | Missing evidence | Not applicable | Needs domain review
 
 An audit surfaces evidence gaps and review needs. It never replaces a qualified statistician, methodologist, domain expert, ethics review, or data steward.
 
+## PR template and Conventional Commit titles
+
+New projects scaffolded with `astack new` include a narrative `.github/pull_request_template.md` with safety-check prompts under `## Verification`, project rules in `AGENTS.md` requiring that template and Conventional Commits for PR titles and commit messages, and a zero-dependency `.github/workflows/pr-title.yml` check on pull requests.
+
+Because `AGENTS.md`, `.github/pull_request_template.md`, and `.github/workflows/pr-title.yml` are project-owned scaffold files, `astack run upgrade` never overwrites them. To adopt them in an existing project:
+
+1. Copy `.github/pull_request_template.md` and `.github/workflows/pr-title.yml` from `templates/project/.github/` in the target astack release (or inspect them from a fresh `astack new` project).
+2. Add the PR template and Conventional Commit bullets from `templates/project/AGENTS.md` under `## How we work` in your `AGENTS.md`, noting that `gh pr create --body-file` and the GitHub API skip GitHub's PR template automatically.
+3. In Data Science projects, run `just ci-check` (or `just ship-ready`) to confirm the audit passes with both `.github/workflows/checks.yml` and `.github/workflows/pr-title.yml` present. In plain General projects, run `astack run audit --strict --run-tools`.
+
 ## Local-only CI (default for Data Science projects)
 
 Because `/data/raw` is gitignored, raw snapshots and `storage: in_place` inputs normally live on your local machine or server rather than in GitHub Actions. Never upload private or restricted data just to make CI green. New Data Science scaffolds enable limited engineering-and-metadata CI by default:

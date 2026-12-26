@@ -392,6 +392,34 @@ def test_structure_audit_allows_extra_pr_workflow_with_valid_validation_workflow
     assert not any(item["check"] == "ci-ship-ready" for item in result["findings"])
 
 
+def test_scaffolded_project_passes_strict_ci_audit_with_checks_and_pr_title_workflows(
+    tmp_path: Path,
+) -> None:
+    target = _project(tmp_path)
+    assert (target / ".github/workflows/checks.yml").is_file()
+    assert (target / ".github/workflows/pr-title.yml").is_file()
+    (target / "justfile").write_text(
+        f'check:\n\t"{sys.executable}" -c "pass"\n\n'
+        f'integration:\n\t"{sys.executable}" -c "pass"\n\n'
+        "ship-ready:\n\tuv run --locked python .astack/workflow.py "
+        "audit --format text --run-tools --strict\n\n"
+        "ci-check:\n\tuv run --locked python .astack/workflow.py "
+        "audit --format text --run-tools --strict --ci\n",
+        encoding="utf-8",
+    )
+    _git_baseline(target)
+
+    result = project_tool.audit(target, strict=True, run_tools=True, ci=True)
+
+    blocking = [item for item in result["findings"] if item["priority"] in {"P0", "P1"}]
+    assert not blocking, blocking
+    assert result["verdicts"]["workflow_conformance"] == "pass"
+    assert result["ci_validation"]["status"] == "pass"
+    assert not any(
+        item["check"] in {"ci-ship-ready", "ci-workflow-parse"} for item in result["findings"]
+    )
+
+
 def test_structure_audit_rejects_extra_workflow_without_valid_validation_workflow(
     tmp_path: Path,
 ) -> None:

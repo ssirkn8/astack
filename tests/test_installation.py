@@ -315,15 +315,25 @@ def test_owner_instructions_are_never_copied_or_overwritten(tmp_path: Path) -> N
     root = _repo(tmp_path)
     (root / "AGENTS.md").write_text("Owner AGENTS instructions")
     (root / "CLAUDE.md").write_text("Different owner instructions")
+    (root / ".github/workflows").mkdir(parents=True, exist_ok=True)
+    (root / ".github/pull_request_template.md").write_text("Owner PR template\n")
+    (root / ".github/workflows/pr-title.yml").write_text("name: owner-pr-title\n")
     _commit(root)
     plan = install.install_project(root, candidate=True, commands=_checks())
     assert not plan["conflicts"]
-    assert not {"AGENTS.md", "CLAUDE.md"} & {action["path"] for action in plan["actions"]}
+    assert not {
+        "AGENTS.md",
+        "CLAUDE.md",
+        ".github/pull_request_template.md",
+        ".github/workflows/pr-title.yml",
+    } & {action["path"] for action in plan["actions"]}
     install.install_project(
         root, candidate=True, commands=_checks(), apply=True, approve_plan=plan["plan_digest"]
     )
     assert (root / "AGENTS.md").read_text() == "Owner AGENTS instructions"
     assert (root / "CLAUDE.md").read_text() == "Different owner instructions"
+    assert (root / ".github/pull_request_template.md").read_text() == "Owner PR template\n"
+    assert (root / ".github/workflows/pr-title.yml").read_text() == "name: owner-pr-title\n"
 
 
 @pytest.mark.integration

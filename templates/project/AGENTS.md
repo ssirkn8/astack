@@ -15,6 +15,12 @@ This project uses astack. Put your own rules here. astack upgrades never change 
 
 - One coherent change per branch and PR. Link the GitHub issue with `Closes #N`. If GitHub is
   unavailable, use one file in `docs/work-items/` instead.
+- Follow `.github/pull_request_template.md` for every PR description, and report every safety check
+  that applies under `## Verification`. `gh pr create --body-file` and the GitHub API skip GitHub's
+  PR template automatically, so read and fill in the template explicitly.
+- Use Conventional Commits for PR titles and commit messages: `type: summary` or
+  `type(scope): summary`, with `!` before the colon for breaking changes. Allowed types: `feat`,
+  `fix`, `docs`, `style`, `refactor`, `perf`, `test`, `build`, `ci`, `chore`, `revert`.
 - Plan larger work with `/to-spec`, then split it with `/to-tickets`. Both file issues in this
   repository's GitHub tracker (`gh`) labeled `ready-for-agent`. Without GitHub, write one file per
   ticket in `docs/work-items/`, not `.scratch/`.
@@ -32,7 +38,8 @@ This project uses astack. Put your own rules here. astack upgrades never change 
 - Merge PRs with regular merge commits (not squash or rebase merges) so branch run records and
   code-review diffs stay in history. `full-send` follows the repository's configured merge method,
   so allow merge commits in GitHub settings (and optionally disallow squash and rebase merges) when
-  using verified runs.
+  using verified runs, and set the default merge commit message to the PR title so merge commits
+  match Conventional Commits.
 - Public release uses a clean allowlisted export (`publish-public`), never this repository's history.
 
 ## Data
