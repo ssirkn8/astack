@@ -320,6 +320,197 @@ def test_structure_audit_accepts_active_ci_ship_ready_without_comment(tmp_path: 
     assert not any(item["check"] == "ci-ship-ready" for item in result["findings"])
 
 
+_DRAFT_PR_TYPES = "types: [opened, synchronize, reopened, ready_for_review]"
+
+
+@pytest.mark.parametrize(
+    ("trigger", "condition"),
+    [
+        (
+            f"pull_request:\n    {_DRAFT_PR_TYPES}\n  push:\n    branches: [main]",
+            "github.event_name != 'pull_request' || !github.event.pull_request.draft",
+        ),
+        (
+            f"pull_request:\n    {_DRAFT_PR_TYPES}\n  push:",
+            "${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}",
+        ),
+        (
+            f"pull_request:\n    {_DRAFT_PR_TYPES}\n  push:",
+            "github.event_name   !=   'pull_request'   ||   ! github.event.pull_request.draft",
+        ),
+        (
+            f"pull_request:\n    {_DRAFT_PR_TYPES}\n  push:",
+            "github.event_name != 'pull_request' || github.event.pull_request.draft == false",
+        ),
+        (
+            f"pull_request:\n    {_DRAFT_PR_TYPES}\n  push:",
+            "${{ false == github.event.pull_request.draft"
+            " || 'pull_request' != github.event_name }}",
+        ),
+        (
+            f"pull_request:\n    {_DRAFT_PR_TYPES}\n  push:",
+            "(github.event_name != 'pull_request') || (!(github.event.pull_request.draft))",
+        ),
+        (
+            f"pull_request_target:\n    {_DRAFT_PR_TYPES}\n  push:",
+            "github.event_name != 'pull_request_target' || !github.event.pull_request.draft",
+        ),
+        (
+            f"pull_request:\n    {_DRAFT_PR_TYPES}\n"
+            f"  pull_request_target:\n    {_DRAFT_PR_TYPES}\n  push:",
+            "github.event_name != 'pull_request' && github.event_name != 'pull_request_target'"
+            " || github.event.pull_request.draft == false",
+        ),
+        (
+            f"pull_request:\n    {_DRAFT_PR_TYPES}\n  push:",
+            ">-\n      github.event_name != 'pull_request' ||\n"
+            "      !github.event.pull_request.draft",
+        ),
+    ],
+)
+def test_workflow_steps_allows_draft_pr_skip_job_if(trigger: str, condition: str) -> None:
+    workflow = (
+        f"on:\n  {trigger}\n"
+        f"jobs:\n  check:\n    if: {condition}\n"
+        "    steps:\n      - run: just ci-check\n"
+    )
+    parsed = project_tool._workflow_steps(workflow)
+    assert parsed is not None
+    assert parsed[1] == [("just ci-check", True)]
+
+
+@pytest.mark.parametrize(
+    "workflow",
+    [
+        # Default PR trigger omits ready_for_review, so marking a draft ready would not run CI.
+        (
+            "on:\n  pull_request:\n  push:\n    branches: [main]\njobs:\n  check:\n"
+            "    if: github.event_name != 'pull_request' || !github.event.pull_request.draft\n"
+            "    steps:\n      - run: just ci-check\n"
+        ),
+        # Setting only ready_for_review drops opened/synchronize/reopened defaults.
+        (
+            "on:\n  pull_request:\n    types: [ready_for_review]\n  push:\njobs:\n  check:\n"
+            "    if: github.event_name != 'pull_request' || !github.event.pull_request.draft\n"
+            "    steps:\n      - run: just ci-check\n"
+        ),
+        # Dual guard still rejects if pull_request_target lacks ready_for_review.
+        (
+            f"on:\n  pull_request:\n    {_DRAFT_PR_TYPES}\n  pull_request_target:\n  push:\n"
+            "jobs:\n  check:\n"
+            "    if: github.event_name != 'pull_request'"
+            " && github.event_name != 'pull_request_target'"
+            " || !github.event.pull_request.draft\n"
+            "    steps:\n      - run: just ci-check\n"
+        ),
+        (
+            "on:\n  pull_request:\n  push:\njobs:\n  check:\n"
+            "    if: github.ref == 'refs/heads/main'\n"
+            "    steps:\n      - run: just ci-check\n"
+        ),
+        (
+            f"on:\n  pull_request:\n    {_DRAFT_PR_TYPES}\n  push:\njobs:\n  check:\n"
+            "    if: github.event.pull_request.draft == false\n"
+            "    steps:\n      - run: just ci-check\n"
+        ),
+        (
+            f"on:\n  pull_request:\n    {_DRAFT_PR_TYPES}\n  push:\njobs:\n  check:\n"
+            '    if: "!github.event.pull_request.draft"\n'
+            "    steps:\n      - run: just ci-check\n"
+        ),
+        (
+            f"on:\n  pull_request:\n    {_DRAFT_PR_TYPES}\n  push:\njobs:\n  check:\n"
+            "    if: github.event_name != 'push' || !github.event.pull_request.draft\n"
+            "    steps:\n      - run: just ci-check\n"
+        ),
+        (
+            f"on:\n  pull_request_target:\n    {_DRAFT_PR_TYPES}\n  push:\njobs:\n  check:\n"
+            "    if: github.event_name == 'push' || github.event.pull_request.draft == false\n"
+            "    steps:\n      - run: just ci-check\n"
+        ),
+        (
+            f"on:\n  pull_request:\n    {_DRAFT_PR_TYPES}\n  push:\njobs:\n  check:\n"
+            "    if: github.event_name != 'pull_request' && !github.event.pull_request.draft\n"
+            "    steps:\n      - run: just ci-check\n"
+        ),
+        (
+            f"on:\n  pull_request:\n    {_DRAFT_PR_TYPES}\n  push:\njobs:\n  check:\n"
+            "    if: github.event_name != 'pull_request' || github.event.pull_request.draft\n"
+            "    steps:\n      - run: just ci-check\n"
+        ),
+        (
+            f"on:\n  pull_request:\n    {_DRAFT_PR_TYPES}\n  push:\njobs:\n  check:\n"
+            "    if: always()\n"
+            "    steps:\n      - run: just ci-check\n"
+        ),
+        (
+            f"on:\n  pull_request:\n    {_DRAFT_PR_TYPES}\n  push:\njobs:\n  check:\n"
+            "    if: failure()\n"
+            "    steps:\n      - run: just ci-check\n"
+        ),
+        (
+            f"on:\n  pull_request:\n    {_DRAFT_PR_TYPES}\n  push:\njobs:\n  check:\n"
+            "    if: always() && (github.event_name != 'pull_request'"
+            " || !github.event.pull_request.draft)\n"
+            "    steps:\n      - run: just ci-check\n"
+        ),
+        (
+            f"on:\n  pull_request:\n    {_DRAFT_PR_TYPES}\n  push:\njobs:\n  check:\n"
+            "    if: ${{ github.event_name != 'pull_request' }}"
+            " || ${{ !github.event.pull_request.draft }}\n"
+            "    steps:\n      - run: just ci-check\n"
+        ),
+        (
+            f"on:\n  pull_request:\n    {_DRAFT_PR_TYPES}\n  push:\njobs:\n  check:\n"
+            "    if: true\n"
+            "    steps:\n      - run: just ci-check\n"
+        ),
+        (
+            f"on:\n  pull_request:\n    {_DRAFT_PR_TYPES}\n  push:\njobs:\n  check:\n"
+            "    if:\n"
+            "    steps:\n      - run: just ci-check\n"
+        ),
+        (
+            f"on:\n  pull_request:\n    {_DRAFT_PR_TYPES}\n  push:\njobs:\n  check:\n"
+            "    steps:\n"
+            "      - if: github.event_name != 'pull_request' || !github.event.pull_request.draft\n"
+            "        run: just ci-check\n"
+        ),
+    ],
+)
+def test_workflow_steps_rejects_unsafe_or_incomplete_draft_pr_if(workflow: str) -> None:
+    parsed = project_tool._workflow_steps(workflow)
+    assert parsed is not None
+    assert parsed[1] == [("just ci-check", False)]
+
+
+def test_structure_audit_enforces_draft_pr_skip_triggers_and_guards(tmp_path: Path) -> None:
+    target = _project(tmp_path)
+    checks = target / ".github/workflows/checks.yml"
+
+    # Documented workflow with ready_for_review passes strict CI audit.
+    checks.write_text(
+        f"on:\n  pull_request:\n    {_DRAFT_PR_TYPES}\n  push:\n    branches: [main]\n"
+        "jobs:\n  check:\n"
+        "    if: github.event_name != 'pull_request' || !github.event.pull_request.draft\n"
+        "    steps:\n      - run: just ci-check\n",
+        encoding="utf-8",
+    )
+    assert not any(
+        item["check"] == "ci-ship-ready" for item in project_tool.audit(target)["findings"]
+    )
+
+    # Starter default triggers lack ready_for_review and must fail strict CI audit.
+    checks.write_text(
+        "on:\n  pull_request:\n  push:\n    branches: [main]\n"
+        "jobs:\n  check:\n"
+        "    if: github.event_name != 'pull_request' || !github.event.pull_request.draft\n"
+        "    steps:\n      - run: just ci-check\n",
+        encoding="utf-8",
+    )
+    assert any(item["check"] == "ci-ship-ready" for item in project_tool.audit(target)["findings"])
+
+
 def test_structure_audit_does_not_use_unrelated_scheduled_ship_ready_workflow(
     tmp_path: Path,
 ) -> None:
