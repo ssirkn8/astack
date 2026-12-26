@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 
 import pytest
@@ -379,3 +380,50 @@ def test_scan_hook_cannot_replace_the_staging_directory(tmp_path: Path) -> None:
     with pytest.raises(RuntimeError, match="replaced the staging directory"):
         project_tool.export_public(target, tmp_path / "export")
     assert not (tmp_path / "export").exists()
+
+
+def test_exported_project_justfile_runs_without_astack_helpers(tmp_path: Path) -> None:
+    target = _project(tmp_path)
+    # Replace the fixture's stub uv.lock so just check can run uv lock --check and uv sync --locked.
+    (target / "uv.lock").unlink()
+    subprocess.run(["uv", "lock"], cwd=target, check=True, capture_output=True)
+    _configure(
+        target,
+        [
+            "README.md",
+            "pyproject.toml",
+            "uv.lock",
+            ".python-version",
+            "justfile",
+            "src/**",
+            "tests/test_smoke.py",
+        ],
+    )
+    _git_baseline(target)
+    out = tmp_path / "export"
+
+    result = project_tool.export_public(target, out)
+
+    assert "justfile" in result["files"]
+    assert not (out / ".astack").exists()
+    env = {**os.environ, "PYTEST_XDIST_AUTO_NUM_WORKERS": "1"}
+    env.pop("VIRTUAL_ENV", None)
+    for recipe, expected_output in (
+        ("check", ""),
+        ("test-split", "Skipping test-split"),
+        ("integration", ""),
+        ("verify", "running pytest"),
+    ):
+        completed = subprocess.run(
+            ["just", recipe],
+            cwd=out,
+            env=env,
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        assert completed.returncode == 0, (
+            f"just {recipe} failed:\n{completed.stdout}\n{completed.stderr}"
+        )
+        if expected_output:
+            assert expected_output in completed.stdout
