@@ -25,6 +25,12 @@ Run it with `just verify` (or `astack run validate verify`). When declared, `VER
 
 While `verify` is undeclared, `CHECK` reports `VERIFY` as `not-run` (never a pass) and `just verify` fails. Undeclared `VERIFY` is advisory during `exploratory` work and blocks `just ship-ready` once `analysis.stage` is `material`.
 
+### Synthetic mini-world suites
+
+For blinded, slow, or restricted-data projects, build a small synthetic fixture world with hand-worked answer keys computed independently of the code under test. Run that suite under `pytest -m verify` using pytest's `tmp_path` for temporary outputs and shared read-only fixtures for the synthetic inputs. Register the `verify` marker under `[tool.pytest.ini_options].markers` in `pyproject.toml`, and also mark slow suites with `@pytest.mark.integration` if they should stay out of `just check`.
+
+Do not add synthetic test stages to production `dvc.yaml`. Reserve `dvc.yaml` for real pipeline stages. Putting synthetic stages in `dvc.yaml` causes `dvc.lock` merge conflicts across parallel feature branches, bloats `[outputs].components`, and breaks `just ship-ready` in feature worktrees that lack synthetic outputs.
+
 ## RELEASE
 
 `RELEASE` is an opt-in gate for full reconstruction, strict auditing, and human code sign-off. It requires a clean Git worktree and never runs in default PR CI.
