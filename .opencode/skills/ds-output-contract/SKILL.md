@@ -36,17 +36,25 @@ supported and report `not_declared`.
 4. Derive one analysis's contract with
    `python .astack/workflow.py output-contract --analysis <analyses-key>`, and the whole project
    without `--analysis`.
-5. Present the derived headline outputs and required validation, then use the native question tool
-   to ask the human to confirm or amend them before substantial implementation. Keep a free-form
-   answer available for scientific explanations. A declined answer stops the affected work. If the
-   question is canceled, rejected, or unavailable, ask in text and stop. Do not infer confirmation
-   from silence or a tool-permission response.
-6. After explicit confirmation, persist
+5. Present the derived headline outputs and required validation before substantial implementation,
+   then use the native question tool to ask the human to confirm or amend them. For a complex
+   output contract, walk through it in small rounds of 1 to 2 decisions at a time instead of one
+   large confirmation wall. Explain in plain words, grounded in the actual study case, what each
+   headline output and validation check proves, and wait for a reply before advancing. If the human
+   expresses confusion, stop advancing, stay on the open item, re-explain it in plain terms, and
+   get an explicit decision before continuing. Keep a free-form answer available for scientific
+   explanations. A declined answer stops the affected work. If the question is canceled, rejected,
+   or unavailable, ask in text and stop. Do not infer confirmation from silence or a
+   tool-permission response.
+6. After the human explicitly confirms all headline outputs and required validation in the final
+   contract, persist
    `confirmations.<analysis>: {definition_digest: <digest>, evidence: <explicit human decision>}`
-   in the evidence file, using the `definition_digest` from the summary. The digest binds outputs and
-   required validation, not progress or evidence paths. Reuse unchanged confirmations across
-   sessions. Material definition changes require renewed confirmation. This scientific confirmation
-   is distinct from execution approval, even when one explicit decision covers both.
+   in the evidence file, using the `definition_digest` from the summary. Do not write this receipt
+   after an intermediate round. In `evidence`, summarize the explicit human decisions that
+   establish approval of the full contract. The digest binds outputs and required validation, not
+   progress or evidence paths. Reuse unchanged confirmations across sessions. Material definition
+   changes require renewed confirmation. This scientific confirmation is distinct from execution
+   approval, even when one explicit decision covers both.
 7. Name the analysis in the work. An issue or PR that creates or changes declared outputs carries
    one `Analysis: <analyses-key>` line (at most one analysis; one analysis may span many issues;
    never a label), and refers to output IDs rather than copying definitions. Confirm the analysis
@@ -76,6 +84,9 @@ supported and report `not_declared`.
   `analysis.stage` is exactly `exploratory`, a required item the evidence file marks `planned` with
   `evidence: []` is a visible P2 finding. It is still unfinished: the summary says `incomplete`
   and lists it as a blocker, and the strict audit in RELEASE still fails on it.
+- Blinding and pre-registration. When an analysis is blinded or pre-registered, keep withheld real
+  outputs gated until the human explicitly authorizes unblinding. Never paste withheld figures or
+  headline numbers into chat or unblinded summaries.
 
 ## Output
 

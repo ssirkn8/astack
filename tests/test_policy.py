@@ -92,17 +92,22 @@ def test_scientific_audit_requires_honest_evidence_states() -> None:
 
 def test_output_contract_guidance_preserves_scientific_judgment_and_priorities() -> None:
     skill = Path(".opencode/skills/ds-output-contract/SKILL.md").read_text(encoding="utf-8")
+    normalized = " ".join(skill.split())
     for expected in [
         "research question",
         "publication-style outputs",
         "bounded literature reconnaissance",
         "ask the human to confirm or amend",
+        "small rounds of 1 to 2 decisions",
+        "grounded in the actual study case",
+        "blinded or pre-registered",
+        "Never paste withheld figures or headline numbers",
         "Deadline pressure never permits required",
         "follow-up issues",
         "without replacing scientific judgment",
         "rules engine",
     ]:
-        assert expected in skill
+        assert expected in normalized, expected
 
 
 def test_generated_project_guidance_distinguishes_required_and_optional_outputs() -> None:

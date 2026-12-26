@@ -22,9 +22,11 @@ asking.
   reversible low-risk choices, required checks, in-scope fixes, or choices already governed by policy
   or repository conventions.
 
-Batch foreseeable questions during planning. After approval, ask only about newly discovered
-`MUST_ASK` conditions. There is no arbitrary numeric question limit. Missing, skipped, or unavailable
-evidence is never a pass.
+Pace complex scientific, modeling, and contract decisions in small rounds of 1 to 2 decisions at a
+time, and wait for a reply before advancing. Batch larger sets of questions in a single turn only
+when the choices are genuinely trivial and independent. After the complete plan is approved, ask
+only about newly discovered `MUST_ASK` conditions. Missing, skipped, or unavailable evidence is
+never a pass.
 
 ## Interaction protocol
 
@@ -32,19 +34,26 @@ evidence is never a pass.
    (OpenCode `question`, Claude Code `AskUserQuestion`, Codex `request_user_input`) as the first
    interaction. State the decision context and material consequences. Use one to five concise
    choices for bounded decisions and enable multiple selection only when the choices combine.
-2. Keep a free-form answer available. For a scientific, methodological, or other material decision
+2. Explain every non-trivial decision in plain words grounded in the actual study case, using
+   concrete numbers from the project. Never use cute everyday analogies that hide the real tradeoff.
+   Whenever re-raising open decision IDs, restate brief context for each ID so the human never has
+   to scroll back to remember what an ID means.
+3. Keep a free-form answer available. For a scientific, methodological, or other material decision
    that needs explanation, do not present a choice set as exhaustive. If the question tool cannot
    capture the needed explanation, ask an open-ended question in text and stop.
-3. Keep human decisions separate from tool permissions. Permission to call a question tool only
+4. Keep human decisions separate from tool permissions. Permission to call a question tool only
    permits the interaction. A tool-permission response is never approval for the underlying operation.
-4. A declined choice means stop without the authorized operation. A dismissed or canceled question,
+5. A declined choice means stop without the authorized operation. A dismissed or canceled question,
    rejected tool call, empty answer, or unavailable question interaction is no response and is not
-   approval. For a required decision, ask an open-ended question in text and stop. For a non-required
-   preference, use a safe default only when the decision policy allows it, and do not claim the human
-   selected that default.
-5. Do not re-ask when the current user request already supplies the exact authority required by the
+   approval. For a required decision, ask an open-ended question in text and stop. For a
+   non-required preference, use a safe default only when the decision policy allows it, and do not
+   claim the human selected that default.
+6. Treat confusion (such as "I don't understand" or "what is X?") as non-approval. Stop advancing,
+   stay on the open item, re-explain it in plain terms with a visual or concrete example from the
+   project when helpful, and wait for an explicit decision before continuing.
+7. Do not re-ask when the current user request already supplies the exact authority required by the
    operation, unless that operation requires a separate confirmation.
-6. Preserve each operation's durable evidence. A question response does not replace an output
+8. Preserve each operation's durable evidence. A question response does not replace an output
    contract confirmation, an exact upgrade plan digest, or runtime validation.
 
 Render any approval-bearing plan in chat before asking about it. A free-form requested change is
@@ -59,5 +68,6 @@ evidence rather than inferring approval from a prior conversational summary.
   verdict, and publication consequences before required authorization.
 - Audit issue publication: an explicit audit invocation authorizes only the issue write its skill
   describes, not code fixes, commits, or PRs.
-- Scientific output and method decisions: show the proposed contract or method, alternatives, and
-  consequences before required confirmation. Scientific consent is separate from execution consent.
+- Scientific output and method decisions: walk through the proposed contract or method in small
+  rounds of 1 to 2 plain, study-grounded decisions at a time, showing alternatives and consequences
+  before required confirmation. Scientific consent is separate from execution consent.
