@@ -33,6 +33,11 @@ steps, dates, resolutions, or results.
 - Do not copy private, licensed, or uncleared images into a visual meant for a wider audience.
 - Keep an editable source for every delivered visual: SVG with live text, or the script and data
   that rebuild it. Deliver a 300 dpi or higher PNG when a raster is needed.
+- Restricted geometry safety: never export vector formats (SVG or PDF) from restricted-geometry
+  sources whose coordinates cannot be redistributed. When raster sharing is permitted, deliver
+  raster PNGs (300 dpi or higher) instead, keep the build script (reading private data from its
+  local path without embedding coordinates) as the editable source, and keep restricted
+  coordinates out of shared JSON sidecars, tables, and other deliverables.
 
 ## Shared procedure
 
@@ -151,23 +156,34 @@ Venue rules, a requested task style, and scientific legibility override F1. Non-
 carry over the same conventions. Say when the Times New Roman font is unavailable and a fallback was
 used.
 
+- **Benchmarking:** Before designing a new results figure or map, benchmark published figures from
+  the target venue or field when applicable.
+- **Style from round 1:** Render prototypes in the project's actual figure style (for example an
+  `mplstyle` file or project style module) at print size from round 1 rather than prototyping in
+  raw default styles.
 - **Panels:** Use `(a)`, `(b)`, `(c)` only with two or more panels, in reading order, for example
   `ax.set_title("(a) Observed series", loc="left")`. A single-panel figure has no letter. If a
   venue requires another format, use it in both the figure and caption.
 - **Captions:** Start with one bold, descriptive sentence, then add only what the reader needs to
   interpret the figure (panel letters, units, sample size, uncertainty definition, and key
   exclusions). Refer to each panel by its letter, and link quoted numbers to the stage's generated
-  JSON under `evidence/<component>/`. See **Captions and metadata** below.
+  JSON under `evidence/<component>/`. Never add boilerplate defensive disclaimers (`"not an
+  official map"`, `"illustrative only"`) to figures or captions. State clearly what the data or
+  model is and cite its source. See **Captions and metadata** below.
 
   ```markdown
   **Figure 2. Oxygen trends differ across monitoring sites.** (a) Monthly series for two sites.
   (b) Decadal trends with 95% confidence intervals across [6](../evidence/lake/trends.json#/n_sites) sites.
   ```
 
-- **Encoding:** One hue means one thing across a figure. Missing, zero, and out-of-scope values must
-  look different. Share a legend or color bar when panels share an encoding.
-- **Restraint:** Every panel must add something. Keep axis labels and units readable, and move
-  support details to the caption or appendix.
+- **Suite consistency and encoding:** Enforce one consistent color palette and visual grammar
+  across the full figure suite, not only within a single figure. One hue means one thing across
+  the suite. Missing, zero, and out-of-scope values must look different. Share a legend or color
+  bar when panels share an encoding, and omit legend entries that do not appear in the figure.
+- **Clarity and restraint:** Every panel must add something. Prioritize reader clarity over
+  cramming dense numbers or metadata blocks inside the image. Put exact lookup numbers in
+  companion tables, keep axis labels and units readable, and move support details to the caption
+  or appendix. Keep map insets restrained (plain gray locator, no clutter).
 
 ## Tables
 
@@ -197,10 +213,10 @@ the visual without opening another file: one bold takeaway sentence plus reader-
 letters, units, sample size, uncertainty definition (such as SD versus 95% CI), and key exclusions.
 
 When a figure or table has exhaustive build, filtering, or summary details (parameters, exclusion
-counts, exact plotted values, referenced `data/sources.yml` IDs, script path, DPI, font fallbacks,
-or contrast check notes), write them from the same script into a **generated JSON sidecar** under
-`evidence/<component>/<name>.json`, covered by that stage's DVC outputs (either as a declared file
-output or inside an existing `evidence/<component>/` directory output):
+counts, exact non-restricted plotted values, referenced `data/sources.yml` IDs, script path, DPI,
+font fallbacks, or contrast check notes), write them from the same script into a **generated JSON
+sidecar** under `evidence/<component>/<name>.json`, covered by that stage's DVC outputs (either as
+a declared file output or inside an existing `evidence/<component>/` directory output):
 
 - Never keep hand-maintained YAML or JSON metadata under `reports/figures/` or `reports/tables/`.
   Machine formats belong under `evidence/<component>/`, and hand-maintained sidecars drift when the
@@ -215,7 +231,10 @@ output or inside an existing `evidence/<component>/` directory output):
 ## Stop conditions
 
 Stop when the source cannot support the visual, an embedded asset is private or uncleared for the
-audience, or a methodology diagram is waiting on owner selection.
+audience, sharing even a raster render would violate geometry or data restrictions, or a
+methodology diagram is waiting on owner selection. If a requester asks for SVG or PDF from
+restricted geometry and raster sharing is permitted, refuse the vector export and deliver a raster
+PNG instead.
 
 ## Output
 
