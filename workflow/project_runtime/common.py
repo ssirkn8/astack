@@ -112,9 +112,11 @@ try:
         dvc_cache_configured_path,
         dvc_cache_root,
         external_root,
+        git_toplevel,
         git_worktrees,
         list_worktrees,
         share_raw_inputs,
+        shared_inputs,
         state_path,
     )
 except ImportError:
@@ -125,9 +127,11 @@ except ImportError:
         dvc_cache_configured_path,
         dvc_cache_root,
         external_root,
+        git_toplevel,
         git_worktrees,
         list_worktrees,
         share_raw_inputs,
+        shared_inputs,
         state_path,
     )
 

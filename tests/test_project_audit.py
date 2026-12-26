@@ -829,3 +829,220 @@ def test_audit_accepts_candidate_version_marker_and_rejects_tampering(tmp_path: 
         item for item in release_mismatch["findings"] if item["check"] == "workflow-version"
     )
     assert finding["priority"] == "P1"
+
+
+def test_audit_diagnoses_unlinked_shared_raw_in_linked_worktree(tmp_path: Path) -> None:
+    canonical = _project(tmp_path)
+    raw_dir = canonical / "data/raw"
+    raw_file = raw_dir / "source.csv"
+    raw_file.write_text("id,value\n1,10\n", encoding="utf-8")
+    sources = {
+        "schema_version": 2,
+        "sources": {
+            "source": {
+                "title": "Source",
+                "path": "data/raw/source.csv",
+                "origin": "Provider archive",
+                "provider": "Provider",
+                "access_date": "2026-08-10",
+                "version": "1",
+                "license": {"status": "known", "value": "Internal"},
+                "raw_checksum": "sha256:" + hashlib.sha256(raw_file.read_bytes()).hexdigest(),
+                "sensitivity": {"status": "known", "value": "internal"},
+                "allowed_outputs": ["internal-analysis"],
+                "redistribution": {"status": "known", "value": "prohibited"},
+                "citation": {"status": "known", "value": "Provider (2026)"},
+            }
+        },
+    }
+    (canonical / "data/sources.yml").write_text(yaml.safe_dump(sources), encoding="utf-8")
+    _git_baseline(canonical)
+    raw_file.chmod(0o444)
+    raw_dir.chmod(0o555)
+    try:
+        canonical_result = project_tool.audit(canonical, strict=True)
+        assert not any(
+            item["check"] in {"shared-raw-unlinked", "source-missing"}
+            for item in canonical_result["findings"]
+        )
+
+        linked = tmp_path / "linked-wt"
+        subprocess.run(
+            ["git", "worktree", "add", "-b", "feature/unlinked-raw", str(linked)],
+            cwd=canonical,
+            check=True,
+            capture_output=True,
+        )
+
+        before = project_tool.audit(linked, strict=True)
+        diagnostic = next(
+            item for item in before["findings"] if item["check"] == "shared-raw-unlinked"
+        )
+        assert diagnostic["priority"] == "P2"
+        assert diagnostic["area"] == "data-safety"
+        assert "astack run share-raw --apply" in diagnostic["message"]
+        assert diagnostic["evidence"] == "data/raw"
+        # Missing-raw P1 stays blocking and audit never mutates symlinks.
+        missing = next(item for item in before["findings"] if item["check"] == "source-missing")
+        assert missing["priority"] == "P1"
+        assert missing["evidence"] == "source"
+        assert not (linked / "data/raw").exists()
+        assert not (linked / "data/raw").is_symlink()
+
+        # Occupied worktree-local destination warns to clear it before running share-raw.
+        (linked / "data/raw").mkdir(parents=True)
+        (linked / "data/raw/local.csv").write_text("local\n", encoding="utf-8")
+        occupied = project_tool.audit(linked, strict=True)
+        occupied_diag = next(
+            item for item in occupied["findings"] if item["check"] == "shared-raw-unlinked"
+        )
+        assert "Move or remove occupied" in occupied_diag["message"]
+        assert "astack run share-raw --apply" in occupied_diag["message"]
+        (linked / "data/raw/local.csv").unlink()
+        (linked / "data/raw").rmdir()
+
+        # Symlinked ancestor reports the symlink blocker instead of advising deletion outside wt.
+        outside = tmp_path / "outside-data"
+        (outside / "raw").mkdir(parents=True)
+        (outside / "raw/owner.txt").write_text("preserve\n", encoding="utf-8")
+        (linked / "data").rename(linked / "data-local")
+        (linked / "data").symlink_to(outside, target_is_directory=True)
+        try:
+            symlinked = project_tool.audit(linked, strict=True)
+            symlinked_diag = next(
+                item for item in symlinked["findings"] if item["check"] == "shared-raw-unlinked"
+            )
+            assert "Replace symlinked ancestor (data)" in symlinked_diag["message"]
+            assert "occupied worktree-local" not in symlinked_diag["message"]
+            assert (outside / "raw/owner.txt").read_text(encoding="utf-8") == "preserve\n"
+        finally:
+            (linked / "data").unlink()
+            (linked / "data-local").rename(linked / "data")
+
+        project_tool.share_raw_inputs(linked, apply=True)
+        assert (linked / "data/raw").is_symlink()
+
+        after = project_tool.audit(linked, strict=True)
+        assert not any(
+            item["check"] in {"shared-raw-unlinked", "source-missing"} for item in after["findings"]
+        )
+    finally:
+        raw_dir.chmod(0o755)
+        raw_file.chmod(0o644)
+
+
+def test_audit_diagnoses_unlinked_legacy_shared_inputs_in_linked_worktree(tmp_path: Path) -> None:
+    canonical = _project(tmp_path)
+    config = canonical / ".astack/project.toml"
+    config.write_text(
+        config.read_text(encoding="utf-8").replace(
+            'layout = "standard"\nshare_raw = true',
+            'layout = "legacy"\n'
+            'legacy_shared_inputs = [{ path = "data/legacy_raw", source = "legacy_raw" }]',
+        ),
+        encoding="utf-8",
+    )
+    (canonical / ".gitignore").write_text(
+        (canonical / ".gitignore").read_text(encoding="utf-8") + "\n/data/legacy_raw\n",
+        encoding="utf-8",
+    )
+    legacy_dir = canonical / "data/legacy_raw"
+    legacy_dir.mkdir(parents=True, exist_ok=True)
+    legacy_file = legacy_dir / "item.csv"
+    legacy_file.write_text("x\n1\n", encoding="utf-8")
+    _git_baseline(canonical)
+    legacy_file.chmod(0o444)
+    legacy_dir.chmod(0o555)
+    try:
+        linked = tmp_path / "linked-legacy"
+        subprocess.run(
+            ["git", "worktree", "add", "-b", "feature/legacy-wt", str(linked)],
+            cwd=canonical,
+            check=True,
+            capture_output=True,
+        )
+
+        before = project_tool.audit(linked)
+        diagnostic = next(
+            item for item in before["findings"] if item["check"] == "shared-raw-unlinked"
+        )
+        assert diagnostic["priority"] == "P2"
+        assert "astack run share-raw --apply" in diagnostic["message"]
+        assert diagnostic["evidence"] == "data/legacy_raw"
+        assert not (linked / "data/legacy_raw").is_symlink()
+
+        # Nested symlink under an external symlinked ancestor must name the shallowest ancestor.
+        nested_config = canonical / ".astack/project.toml"
+        original_config = nested_config.read_text(encoding="utf-8")
+        nested_config.write_text(
+            original_config.replace('path = "data/legacy_raw"', 'path = "data/nested/legacy_raw"'),
+            encoding="utf-8",
+        )
+        outside = tmp_path / "outside-legacy"
+        outside_nested_target = tmp_path / "outside-nested-target"
+        outside.mkdir()
+        outside_nested_target.mkdir()
+        (outside / "nested").symlink_to(outside_nested_target, target_is_directory=True)
+        (linked / "data").rename(linked / "data-local")
+        (linked / "data").symlink_to(outside, target_is_directory=True)
+        try:
+            nested = project_tool.audit(linked)
+            nested_diag = next(
+                item for item in nested["findings"] if item["check"] == "shared-raw-unlinked"
+            )
+            assert "Replace symlinked ancestor (data)" in nested_diag["message"]
+            assert "data/nested" not in nested_diag["message"]
+        finally:
+            (linked / "data").unlink()
+            (linked / "data-local").rename(linked / "data")
+            nested_config.write_text(original_config, encoding="utf-8")
+
+        project_tool.share_raw_inputs(linked, apply=True)
+        after = project_tool.audit(linked)
+        assert not any(item["check"] == "shared-raw-unlinked" for item in after["findings"])
+    finally:
+        legacy_dir.chmod(0o755)
+        legacy_file.chmod(0o644)
+
+
+def test_audit_skips_unlinked_shared_raw_when_disabled_or_missing_canonical_source(
+    tmp_path: Path,
+) -> None:
+    non_git = _project(tmp_path / "non-git")
+    assert not any(
+        item["check"] == "shared-raw-unlinked" for item in project_tool.audit(non_git)["findings"]
+    )
+
+    disabled = _project(tmp_path / "disabled")
+    config = disabled / ".astack/project.toml"
+    config.write_text(
+        config.read_text(encoding="utf-8").replace("share_raw = true", "share_raw = false"),
+        encoding="utf-8",
+    )
+    _git_baseline(disabled)
+    disabled_wt = tmp_path / "disabled-wt"
+    subprocess.run(
+        ["git", "worktree", "add", "-b", "feature/disabled", str(disabled_wt)],
+        cwd=disabled,
+        check=True,
+        capture_output=True,
+    )
+    assert not any(
+        item["check"] == "shared-raw-unlinked"
+        for item in project_tool.audit(disabled_wt)["findings"]
+    )
+
+    missing_source = _project(tmp_path / "missing-source")
+    (missing_source / "data/raw").rmdir()
+    _git_baseline(missing_source)
+    missing_wt = tmp_path / "missing-wt"
+    subprocess.run(
+        ["git", "worktree", "add", "-b", "feature/missing-source", str(missing_wt)],
+        cwd=missing_source,
+        check=True,
+        capture_output=True,
+    )
+    assert not any(
+        item["check"] == "shared-raw-unlinked"
+        for item in project_tool.audit(missing_wt)["findings"]
+    )
