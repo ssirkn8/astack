@@ -91,6 +91,11 @@ def test_create_project_is_lean_and_runnable(
     setup_just = "extractions/setup-just@f8a3cce218d9f83db3a2ecd90e41ac3de6cdfd9b"
     assert setup_just in checks
     assert "fetch-depth: 0" in checks
+    assert (
+        "concurrency:\n"
+        "  group: checks-${{ github.event.pull_request.number || github.run_id }}\n"
+        "  cancel-in-progress: true\n"
+    ) in checks
     assert "- run: just ci-check" in checks
     assert checks.count("- run: just ci-check") == 1
     assert "validation_budget.py" not in checks

@@ -96,6 +96,112 @@ def _ship_ready_runs_strict_audit(text: str, *, ci: bool = False) -> bool:
     return False
 
 
+def _strip_outer_parens(text: str) -> str:
+    value = text.strip()
+    while value.startswith("(") and value.endswith(")"):
+        depth = 0
+        balanced = True
+        for index, char in enumerate(value):
+            if char == "(":
+                depth += 1
+            elif char == ")":
+                depth -= 1
+                if depth == 0 and index != len(value) - 1:
+                    balanced = False
+                    break
+        if not balanced or depth != 0:
+            break
+        value = value[1:-1].strip()
+    return value
+
+
+def _pr_event_neq_target(clause: str) -> str | None:
+    normalized = _strip_outer_parens(clause)
+    match = re.fullmatch(
+        r"github\.event_name\s*!=\s*'(pull_request(?:_target)?)'"
+        r"|'(pull_request(?:_target)?)'\s*!=\s*github\.event_name",
+        normalized,
+    )
+    if match is None:
+        return None
+    return match.group(1) or match.group(2)
+
+
+def _pr_event_guard_targets(clause: str) -> set[str] | None:
+    normalized = _strip_outer_parens(clause)
+    single = _pr_event_neq_target(normalized)
+    if single is not None:
+        return {single}
+    parts = normalized.split("&&")
+    if len(parts) != 2:
+        return None
+    targets = {_pr_event_neq_target(part) for part in parts}
+    if targets == {"pull_request", "pull_request_target"}:
+        return {"pull_request", "pull_request_target"}
+    return None
+
+
+def _is_not_draft_clause(clause: str) -> bool:
+    normalized = _strip_outer_parens(clause)
+    if normalized.startswith("!"):
+        return _strip_outer_parens(normalized[1:]) == "github.event.pull_request.draft"
+    return bool(
+        re.fullmatch(
+            r"github\.event\.pull_request\.draft\s*==\s*false"
+            r"|false\s*==\s*github\.event\.pull_request\.draft",
+            normalized,
+        )
+    )
+
+
+def _draft_pr_guarded_events(condition: Any) -> set[str] | None:
+    # Require an explicit `github.event_name !=` guard alongside the non-draft check so push
+    # and other non-PR events never depend on GitHub Actions null coercion.
+    if not isinstance(condition, str):
+        return None
+    text = condition.strip()
+    if text.startswith("${{") and text.endswith("}}"):
+        text = text[3:-2].strip()
+    if "${{" in text or "}}" in text:
+        return None
+    text = _strip_outer_parens(text)
+    parts = text.split("||")
+    if len(parts) != 2:
+        return None
+    left, right = parts
+    if _is_not_draft_clause(right):
+        return _pr_event_guard_targets(left)
+    if _is_not_draft_clause(left):
+        return _pr_event_guard_targets(right)
+    return None
+
+
+def _pr_event_triggers_ready_for_review(on_value: Any, event_name: str) -> bool:
+    if not isinstance(on_value, dict):
+        return False
+    config = on_value.get(event_name)
+    if not isinstance(config, dict):
+        return False
+    types = config.get("types")
+    if not isinstance(types, list):
+        return False
+    return {"opened", "synchronize", "reopened", "ready_for_review"}.issubset(
+        {item for item in types if isinstance(item, str)}
+    )
+
+
+def _is_allowed_draft_pr_job_if(condition: Any, on_value: Any, relevant: set[str]) -> bool:
+    guarded = _draft_pr_guarded_events(condition)
+    if guarded is None:
+        return False
+    # Without `ready_for_review` (and the default PR activity types it replaces), marking a draft
+    # PR ready starts no run and GitHub can treat the skipped draft job as a passing required check.
+    return all(
+        _pr_event_triggers_ready_for_review(on_value, event_name)
+        for event_name in guarded & relevant
+    )
+
+
 def _workflow_steps(text: str) -> tuple[set[str], list[tuple[str, bool]]] | None:
     if yaml is None:
         return None
@@ -123,7 +229,10 @@ def _workflow_steps(text: str) -> tuple[set[str], list[tuple[str, bool]]] | None
         if not isinstance(job, dict) or not isinstance(job.get("steps"), list):
             continue
         job_continue_on_error = job.get("continue-on-error")
-        job_active = "if" not in job and (
+        job_if_active = "if" not in job or _is_allowed_draft_pr_job_if(
+            job.get("if"), on_value, relevant
+        )
+        job_active = job_if_active and (
             job_continue_on_error is None
             or job_continue_on_error is False
             or (

@@ -159,7 +159,7 @@ ci-check:
 
 Both `ship-ready` and `ci-check` must stay plain single-command recipes (shebangs, extra commands, commented steps, or `|| true` are rejected by the audit). If every source in your project is available in CI, remove `[ci]` from `.astack/project.toml` and run `just ship-ready` in `.github/workflows/checks.yml`.
 
-When GitHub Actions workflow files exist under `.github/workflows/`, at least one `pull_request`, `pull_request_target`, or `push` workflow must contain an active exact `run: just ship-ready` (or `run: just ci-check` in local-only mode) step (no `if` condition and no `continue-on-error` other than `false` on the job or step). Additional workflows that do not run a validation command (such as a PR-title check) are allowed alongside it, while unparseable workflow YAML still fails the audit.
+When GitHub Actions workflow files exist under `.github/workflows/`, at least one `pull_request`, `pull_request_target`, or `push` workflow must contain an active exact `run: just ship-ready` (or `run: just ci-check` in local-only mode) step (no step-level `if` condition, no job-level `if` condition other than the allowed draft-PR skip expression below, and no `continue-on-error` other than `false` on the job or step). Additional workflows that do not run a validation command (such as a PR-title check) are allowed alongside it, while unparseable workflow YAML still fails the audit.
 
 ### Migrating an existing Data Science project
 
@@ -175,3 +175,35 @@ Upgrades never overwrite project-owned files (`.astack/project.toml`, `.github/w
 - Missing `local_only` sources and unavailable exact-commit run records appear as visible P2 `not-verified-in-ci` findings.
 - Checksum mismatches on present data, malformed metadata, missing non-local-only sources, failed software checks, and any P0/P1 findings still fail CI.
 - `computational_reproducibility` and `release_readiness` stay `not-assessed`, never `pass`. Local strict `just ship-ready` and reproduction remain mandatory before shipping material results or publishing.
+
+### Saving CI minutes
+
+Projects with frequent pushes on open pull requests can cut redundant GitHub Actions runs without weakening required checks:
+
+1. **Cancel superseded PR runs with `concurrency`.** New scaffolds include this block in `.github/workflows/checks.yml`, and existing projects can copy it in:
+
+```yaml
+concurrency:
+  group: checks-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+```
+
+Using `github.event.pull_request.number` cancels older runs on the same pull request, while falling back to `github.run_id` avoids cancelling sequential pushes to `main`.
+
+2. **Skip draft pull requests on the validation job (opt-in).** Add the allowed draft-PR `if` condition to the validation job and configure `types: [opened, synchronize, reopened, ready_for_review]` on the guarded PR trigger so CI runs when a draft PR becomes ready for review:
+
+```yaml
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  push:
+    branches: [main]
+
+jobs:
+  check:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+```
+
+The strict CI audit accepts this job-level condition (plus optional `${{ ... }}` wrapping, `github.event.pull_request.draft == false`, and `pull_request_target` equivalents) only when every enabled PR trigger covered by the guard includes `opened`, `synchronize`, `reopened`, and `ready_for_review`. Arbitrary job-level `if` conditions, expressions without the `github.event_name !=` guard, workflows missing `ready_for_review` on a guarded PR trigger, and any step-level `if` on the validation step still fail the audit.
+
+3. **Skip CI on documentation or work-in-progress commits.** Including `[skip ci]` in a commit message tells GitHub Actions to skip both `push` and `pull_request` runs for that commit. If the skipped workflow provides a required status check, it stays pending and merging requires a new commit without `[skip ci]`.
