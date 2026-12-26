@@ -47,7 +47,9 @@ This project uses astack. Put your own rules here. astack upgrades never change 
 - Never change or delete files under `data/raw/`. Record every source in `data/sources.yml`, with
   its license, sensitivity, and a SHA-256 checksum or verifiable identity.
 - In a linked worktree, run `astack run share-raw`, then `astack run share-raw --apply`, to share
-  raw inputs. Everything else (interim and processed data, reports, scratch) stays in each worktree.
+  read-only raw inputs from the canonical checkout (or automate it in a worktree-create hook, for
+  example `astack run share-raw --apply`). Everything else (manual, interim, and processed data,
+  reports, scratch) stays in each worktree.
 
 ## Science
 
@@ -71,6 +73,11 @@ This project uses astack. Put your own rules here. astack upgrades never change 
 - `just check` while working, `just integration` for integration tests, and `just ship-ready`
   before opening a PR. `just acquire` fetches inputs, and `just reproduce` reruns the declared
   pipeline.
+- In a linked feature worktree of a project configured with `[ci] mode = "local-only-sources"`
+  (including blinded projects using that mode), run `just ci-check` and `just review-check`
+  (source-dependent capability and reproduction checks stay honestly `not-assessed`). Before
+  merge or release, check out the candidate commit in the canonical checkout and run strict
+  `just ship-ready` there.
 - For a material pipeline, declare `[reproduction].outputs`. Exit code 0 is only
   `command-succeeded`. Commit, record a reference with `just reproduce --promote`, commit that,
   and rerun: only a matching rerun is `verified`. `just ship-ready` needs a verified record that

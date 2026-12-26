@@ -33,10 +33,12 @@ from .common import (
     asdict,
     canonical_checkout,
     data_root,
+    git_toplevel,
     json,
     load_diagnostic_summary,
     os,
     re,
+    shared_inputs,
     state_path,
     sys,
     time,
@@ -625,6 +627,104 @@ def _check_private_history_paths(root: Path, findings: list[Finding]) -> None:
         )
 
 
+def _blocked_destination_ancestor(worktree: Path, destination: Path) -> str | None:
+    """Return the shallowest symlinked or escaping destination ancestor under `worktree`."""
+    current = worktree
+    for part in destination.relative_to(worktree).parts[:-1]:
+        current = current / part
+        if current.is_symlink():
+            return current.relative_to(worktree).as_posix()
+    try:
+        if not destination.parent.resolve().is_relative_to(worktree.resolve()):
+            return destination.parent.relative_to(worktree).as_posix()
+    except (OSError, RuntimeError):
+        return destination.parent.relative_to(worktree).as_posix()
+    return None
+
+
+def _check_linked_worktree_shared_inputs(root: Path, findings: list[Finding]) -> None:
+    """Diagnose unlinked shared inputs in a linked Git worktree without mutating it."""
+    try:
+        worktree = git_toplevel(root)
+        canonical = canonical_checkout(worktree)
+    except (OSError, RuntimeError):
+        return
+    # Skip non-Git projects nested inside another repository's linked worktree.
+    if worktree != root.resolve() or worktree == canonical:
+        return
+    try:
+        data = data_root(canonical)
+        mappings = shared_inputs(canonical)
+    except (OSError, RuntimeError, ValueError):
+        return
+    unlinked: list[str] = []
+    symlink_ancestors: list[str] = []
+    occupied: list[str] = []
+    for destination_relative, source_relative in mappings:
+        try:
+            source = (data / source_relative).resolve()
+        except (OSError, RuntimeError):
+            continue
+        if not source.is_relative_to(data) or not source.exists():
+            continue
+        destination = worktree / destination_relative
+        relative = destination_relative.as_posix()
+        # Check ancestors first, matching share_raw_inputs(), so a symlinked parent is never
+        # mistaken for a worktree-local destination to delete.
+        blocked_ancestor = _blocked_destination_ancestor(worktree, destination)
+        if blocked_ancestor is not None:
+            unlinked.append(relative)
+            if blocked_ancestor not in symlink_ancestors:
+                symlink_ancestors.append(blocked_ancestor)
+            continue
+        try:
+            if destination.is_symlink() and destination.resolve() == source:
+                continue
+        except (OSError, RuntimeError):
+            pass
+        unlinked.append(relative)
+        try:
+            # Match share_raw_inputs(): only missing paths or empty directories can be linked.
+            is_occupied = (destination.exists() or destination.is_symlink()) and (
+                not (destination.is_dir() and not destination.is_symlink())
+                or any(destination.iterdir())
+            )
+        except OSError:
+            is_occupied = True
+        if is_occupied:
+            occupied.append(relative)
+    if unlinked:
+        blockers: list[str] = []
+        if symlink_ancestors:
+            blockers.append(
+                f"replace symlinked ancestor ({', '.join(symlink_ancestors)}) with a real directory"
+            )
+        if occupied:
+            blockers.append(
+                f"move or remove occupied worktree-local destinations ({', '.join(occupied)})"
+            )
+        if blockers:
+            steps = " and ".join(blockers)
+            message = (
+                "Linked Git worktree has unlinked shared inputs from the canonical checkout. "
+                f"{steps[0].upper()}{steps[1:]} before running `astack run share-raw --apply`."
+            )
+        else:
+            message = (
+                "Linked Git worktree has unlinked shared inputs from the canonical checkout. "
+                "Run `astack run share-raw --apply` to link read-only shared inputs."
+            )
+        findings.append(
+            _finding(
+                "P2",
+                "data-safety",
+                "shared-raw-unlinked",
+                message,
+                ", ".join(unlinked),
+            )
+        )
+
+
 def _check_data_layout(root: Path, data: object, findings: list[Finding]) -> None:
     if not isinstance(data, dict):
         findings.append(
@@ -824,6 +924,7 @@ def _check_project_state(
         )
         return
     _check_data_layout(root, config.get("data", {}), findings)
+    _check_linked_worktree_shared_inputs(root, findings)
     outputs = config.get("outputs")
     component_layout, declared_components = _output_policy(config)
     if outputs is not None and (
