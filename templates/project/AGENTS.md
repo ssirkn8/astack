@@ -78,6 +78,9 @@ This project uses astack. Put your own rules here. astack upgrades never change 
   (source-dependent capability and reproduction checks stay honestly `not-assessed`). Before
   merge or release, check out the candidate commit in the canonical checkout and run strict
   `just ship-ready` there.
+- While the repository is private, GitHub Actions skips pull requests and runs only after a merge.
+  Run `just ci-check` on the PR's latest commit before merging, and check that the PR title is a
+  Conventional Commit.
 - For a material pipeline, declare `[reproduction].outputs`. Exit code 0 is only
   `command-succeeded`. Commit, record a reference with `just reproduce --promote`, commit that,
   and rerun: only a matching rerun is `verified`. `just ship-ready` needs a verified record that

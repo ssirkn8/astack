@@ -96,6 +96,8 @@ def test_create_project_is_lean_and_runnable(
         "  group: checks-${{ github.event.pull_request.number || github.run_id }}\n"
         "  cancel-in-progress: true\n"
     ) in checks
+    skip_private_prs = "github.event_name != 'pull_request' || !github.event.repository.private"
+    assert yaml.safe_load(checks)["jobs"]["check"]["if"] == skip_private_prs
     assert "- run: just ci-check" in checks
     assert checks.count("- run: just ci-check") == 1
     assert "validation_budget.py" not in checks
@@ -138,6 +140,8 @@ def test_create_project_is_lean_and_runnable(
         "synchronize",
     }
     assert pr_title_workflow["permissions"] == {}
+    pr_title_if = pr_title_workflow["jobs"]["pr-title"]["if"]
+    assert pr_title_if == "${{ !github.event.repository.private }}"
     pr_title_step = pr_title_workflow["jobs"]["pr-title"]["steps"][0]
     assert "github.event.pull_request.title" in pr_title_step["env"]["PR_TITLE"]
     assert "github.event" not in pr_title_step["run"]

@@ -8,6 +8,8 @@ permissions: {}
 
 jobs:
   pr-title:
+    # Skipped in private repositories to save Actions minutes. Check the title before merging there.
+    if: ${{ !github.event.repository.private }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
