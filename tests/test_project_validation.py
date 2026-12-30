@@ -509,7 +509,7 @@ def test_workflow_steps_rejects_unsafe_or_incomplete_draft_pr_if(workflow: str) 
             False,
         ),
         (
-            "{pull_request: , push: {branches: [release]}}",
+            "{pull_request: , push: {branches: [main, '!main']}}",
             "github.event_name != 'pull_request' || !github.event.repository.private",
             False,
         ),

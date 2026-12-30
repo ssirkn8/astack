@@ -211,7 +211,13 @@ def _runs_on_push_to_main(on_value: Any) -> bool:
     if not isinstance(config, dict):
         return False
     if "branches" in config:
-        return isinstance(config["branches"], list) and "main" in config["branches"]
+        branches = config["branches"]
+        # A later "!" pattern can exclude main again.
+        return (
+            isinstance(branches, list)
+            and "main" in branches
+            and not any(str(branch).startswith("!") for branch in branches)
+        )
     # A push trigger that filters only tags never runs for a branch.
     return not {"branches-ignore", "tags", "tags-ignore"} & set(config)
 
