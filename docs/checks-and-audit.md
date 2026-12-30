@@ -196,7 +196,7 @@ GitHub Actions minutes are free for public repositories and limited for private 
 
 While the repository is private, GitHub does not check a pull request before you merge it. Run `just ci-check` on its latest commit locally first, and confirm that the title is a Conventional Commit. A failure that only happens on Linux shows up after the merge. If a private repository has a paid plan that requires the `check` status, remove the condition, because GitHub reports a skipped job as passing.
 
-To add this to an existing project, put the condition on the validation job in `.github/workflows/checks.yml` and keep its `push` trigger:
+To add this to an existing project, put the condition on the validation job in `.github/workflows/checks.yml` and keep its `push` trigger for `main`:
 
 ```yaml
 jobs:
@@ -204,7 +204,7 @@ jobs:
     if: github.event_name != 'pull_request' || !github.event.repository.private
 ```
 
-The strict CI audit accepts only this exact condition (with optional `${{ ... }}` wrapping), and only when the workflow also runs on `push`. For `.github/workflows/pr-title.yml`, use `if: ${{ !github.event.repository.private }}`.
+The strict CI audit accepts only this exact condition (with optional `${{ ... }}` wrapping), and only when the workflow also runs on pushes to `main`. For `.github/workflows/pr-title.yml`, use `if: ${{ !github.event.repository.private }}`.
 
 Projects with frequent pushes on open pull requests can also cut redundant runs without weakening required checks:
 

@@ -4591,9 +4591,23 @@ def _is_allowed_draft_pr_job_if(condition: Any, on_value: Any, relevant: set[str
     )
 
 
-def _is_allowed_private_pr_job_if(condition: Any, relevant: set[str]) -> bool:
-    # A private repository skips its pull request runs, so only the push run can validate it there.
-    if not isinstance(condition, str) or "push" not in relevant:
+def _runs_on_push_to_main(on_value: Any) -> bool:
+    if not isinstance(on_value, dict):
+        return on_value == "push" or (isinstance(on_value, list) and "push" in on_value)
+    if "push" not in on_value:
+        return False
+    config = on_value["push"] or {}
+    if not isinstance(config, dict):
+        return False
+    if "branches" in config:
+        return isinstance(config["branches"], list) and "main" in config["branches"]
+    # A push trigger that filters only tags never runs for a branch.
+    return not {"branches-ignore", "tags", "tags-ignore"} & set(config)
+
+
+def _is_allowed_private_pr_job_if(condition: Any, on_value: Any) -> bool:
+    # A private repository skips its pull request runs, so only the run after a merge validates it.
+    if not isinstance(condition, str) or not _runs_on_push_to_main(on_value):
         return False
     text = condition.strip()
     if text.startswith("${{") and text.endswith("}}"):
@@ -4632,7 +4646,7 @@ def _workflow_steps(text: str) -> tuple[set[str], list[tuple[str, bool]]] | None
         job_if_active = (
             "if" not in job
             or _is_allowed_draft_pr_job_if(job.get("if"), on_value, relevant)
-            or _is_allowed_private_pr_job_if(job.get("if"), relevant)
+            or _is_allowed_private_pr_job_if(job.get("if"), on_value)
         )
         job_active = job_if_active and (
             job_continue_on_error is None
