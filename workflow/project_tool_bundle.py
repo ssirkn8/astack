@@ -4591,6 +4591,17 @@ def _is_allowed_draft_pr_job_if(condition: Any, on_value: Any, relevant: set[str
     )
 
 
+def _is_allowed_private_pr_job_if(condition: Any, relevant: set[str]) -> bool:
+    # A private repository skips its pull request runs, so only the push run can validate it there.
+    if not isinstance(condition, str) or "push" not in relevant:
+        return False
+    text = condition.strip()
+    if text.startswith("${{") and text.endswith("}}"):
+        text = text[3:-2]
+    allowed = "github.event_name != 'pull_request' || !github.event.repository.private"
+    return " ".join(text.split()) == allowed
+
+
 def _workflow_steps(text: str) -> tuple[set[str], list[tuple[str, bool]]] | None:
     if yaml is None:
         return None
@@ -4618,8 +4629,10 @@ def _workflow_steps(text: str) -> tuple[set[str], list[tuple[str, bool]]] | None
         if not isinstance(job, dict) or not isinstance(job.get("steps"), list):
             continue
         job_continue_on_error = job.get("continue-on-error")
-        job_if_active = "if" not in job or _is_allowed_draft_pr_job_if(
-            job.get("if"), on_value, relevant
+        job_if_active = (
+            "if" not in job
+            or _is_allowed_draft_pr_job_if(job.get("if"), on_value, relevant)
+            or _is_allowed_private_pr_job_if(job.get("if"), relevant)
         )
         job_active = job_if_active and (
             job_continue_on_error is None

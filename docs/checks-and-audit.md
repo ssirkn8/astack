@@ -173,7 +173,7 @@ ci-check:
 
 Both `ship-ready` and `ci-check` must stay plain single-command recipes (shebangs, extra commands, commented steps, or `|| true` are rejected by the audit). If every source in your project is available in CI, remove `[ci]` from `.astack/project.toml` and run `just ship-ready` in `.github/workflows/checks.yml`.
 
-When GitHub Actions workflow files exist under `.github/workflows/`, at least one `pull_request`, `pull_request_target`, or `push` workflow must contain an active exact `run: just ship-ready` (or `run: just ci-check` in local-only mode) step (no step-level `if` condition, no job-level `if` condition other than the allowed draft-PR skip expression below, and no `continue-on-error` other than `false` on the job or step). Additional workflows that do not run a validation command (such as a PR-title check) are allowed alongside it, while unparseable workflow YAML still fails the audit.
+When GitHub Actions workflow files exist under `.github/workflows/`, at least one `pull_request`, `pull_request_target`, or `push` workflow must contain an active exact `run: just ship-ready` (or `run: just ci-check` in local-only mode) step (no step-level `if` condition, no job-level `if` condition other than the allowed private-repository and draft-PR skip expressions below, and no `continue-on-error` other than `false` on the job or step). Additional workflows that do not run a validation command (such as a PR-title check) are allowed alongside it, while unparseable workflow YAML still fails the audit.
 
 ### Migrating an existing Data Science project
 
@@ -192,7 +192,21 @@ Upgrades never overwrite project-owned files (`.astack/project.toml`, `.github/w
 
 ### Saving CI minutes
 
-Projects with frequent pushes on open pull requests can cut redundant GitHub Actions runs without weakening required checks:
+GitHub Actions minutes are free for public repositories and limited for private ones. New Data Science scaffolds therefore skip pull request runs while the repository is private, and run the check once after each merge to `main`. A skipped job uses no minutes. If you make the repository public, pull request checks start without a workflow change.
+
+While the repository is private, GitHub does not check a pull request before you merge it. Run `just ci-check` on its latest commit locally first, and confirm that the title is a Conventional Commit. A failure that only happens on Linux shows up after the merge. If a private repository has a paid plan that requires the `check` status, remove the condition, because GitHub reports a skipped job as passing.
+
+To add this to an existing project, put the condition on the validation job in `.github/workflows/checks.yml` and keep its `push` trigger:
+
+```yaml
+jobs:
+  check:
+    if: github.event_name != 'pull_request' || !github.event.repository.private
+```
+
+The strict CI audit accepts only this exact condition (with optional `${{ ... }}` wrapping), and only when the workflow also runs on `push`. For `.github/workflows/pr-title.yml`, use `if: ${{ !github.event.repository.private }}`.
+
+Projects with frequent pushes on open pull requests can also cut redundant runs without weakening required checks:
 
 1. **Cancel superseded PR runs with `concurrency`.** New scaffolds include this block in `.github/workflows/checks.yml`, and existing projects can copy it in:
 
@@ -218,6 +232,6 @@ jobs:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
 ```
 
-The strict CI audit accepts this job-level condition (plus optional `${{ ... }}` wrapping, `github.event.pull_request.draft == false`, and `pull_request_target` equivalents) only when every enabled PR trigger covered by the guard includes `opened`, `synchronize`, `reopened`, and `ready_for_review`. Arbitrary job-level `if` conditions, expressions without the `github.event_name !=` guard, workflows missing `ready_for_review` on a guarded PR trigger, and any step-level `if` on the validation step still fail the audit.
+The strict CI audit accepts this job-level condition (plus optional `${{ ... }}` wrapping, `github.event.pull_request.draft == false`, and `pull_request_target` equivalents) only when every enabled PR trigger covered by the guard includes `opened`, `synchronize`, `reopened`, and `ready_for_review`. Other job-level `if` conditions, expressions without the `github.event_name !=` guard, workflows missing `ready_for_review` on a guarded PR trigger, and any step-level `if` on the validation step still fail the audit.
 
 3. **Skip CI on documentation or work-in-progress commits.** Including `[skip ci]` in a commit message tells GitHub Actions to skip both `push` and `pull_request` runs for that commit. If the skipped workflow provides a required status check, it stays pending and merging requires a new commit without `[skip ci]`.

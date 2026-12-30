@@ -484,6 +484,40 @@ def test_workflow_steps_rejects_unsafe_or_incomplete_draft_pr_if(workflow: str) 
     assert parsed[1] == [("just ci-check", False)]
 
 
+@pytest.mark.parametrize(
+    ("triggers", "condition", "active"),
+    [
+        (
+            "[pull_request, push]",
+            "github.event_name != 'pull_request' || !github.event.repository.private",
+            True,
+        ),
+        (
+            "[pull_request, push]",
+            "${{ github.event_name != 'pull_request' || !github.event.repository.private }}",
+            True,
+        ),
+        # Without a push run, a private repository would never run the check.
+        (
+            "[pull_request]",
+            "github.event_name != 'pull_request' || !github.event.repository.private",
+            False,
+        ),
+        # This also skips the push run in a private repository.
+        ("[pull_request, push]", "${{ !github.event.repository.private }}", False),
+    ],
+)
+def test_workflow_steps_accepts_only_private_pr_skip_with_push_run(
+    triggers: str, condition: str, active: bool
+) -> None:
+    parsed = project_tool._workflow_steps(
+        f"on: {triggers}\njobs:\n  check:\n    if: {condition}\n"
+        "    steps:\n      - run: just ci-check\n"
+    )
+    assert parsed is not None
+    assert parsed[1] == [("just ci-check", active)]
+
+
 def test_structure_audit_enforces_draft_pr_skip_triggers_and_guards(tmp_path: Path) -> None:
     target = _project(tmp_path)
     checks = target / ".github/workflows/checks.yml"
